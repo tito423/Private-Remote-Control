@@ -1,0 +1,8 @@
+AndroidX and AndroidX Media3
+Copyright The Android Open Source Project
+Apache License 2.0. See Apache-2.0.txt in this APK.
+https://github.com/androidx/androidx
+https://github.com/androidx/media
+
+FreeRDP: JNI interface compatible with the upstream project, licensed under Apache License 2.0.
+https://github.com/FreeRDP/FreeRDP/blob/master/LICENSE

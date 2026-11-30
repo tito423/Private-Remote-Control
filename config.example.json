@@ -1,0 +1,22 @@
+{
+  "port": 4872,
+  "device": "hostname",
+  "local": false,
+  "disks": false,
+  "tailscale": {
+    "host": "your-laptop.your-tailnet.ts.net",
+    "port": 10000,
+    "login": "you@example.invalid"
+  },
+  "roots": [],
+  "runtime": "runtime",
+  "desktop": {
+    "binary": "runtime/desktop/PrivateServerDesktop.exe",
+    "state": "runtime/desktop/auth"
+  },
+  "auth": {
+    "requireDeviceKey": true,
+    "allowLegacyClients": false,
+    "maxDevices": 10
+  }
+}

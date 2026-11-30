@@ -1,0 +1,1342 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+
+internal static class DesktopHost
+{
+    private const int MaxClipboardTextBytes = 1024 * 1024;
+    private const int MaxClipboardImageBytes = 10 * 1024 * 1024;
+    private static readonly byte[] PngSignature = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
+
+    private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 24 * 1024 * 1024 };
+    private static readonly ManualResetEvent Stop = new ManualResetEvent(false);
+    private static readonly object InputLock = new object();
+    private static readonly object StreamLock = new object();
+    private static readonly object StateLock = new object();
+
+    private static bool left, right;
+    private static Rectangle bounds;
+    private static int currentMonitor;
+    private static int currentQuality = 1;
+    private static int currentFpsOverride;
+    private static bool configChanged;
+    private static bool protoV2;
+    private static bool lockOnEnd;
+    private static Stream stdoutStream;
+    private static int indicatorStarted;
+    private static PrivacyCurtain privacyCurtain;
+    private static int locallyStopped;
+    private static ChatBanner chatBanner;
+
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        try
+        {
+            if (args.Length == 3 && args[0] == "rdp-power")
+                return DesktopPower.WatchWindowsSignIn(args[1], args[2]);
+
+            if (args.Length == 1 && args[0] == "mic") return PhoneMic.Run();
+            if (args.Length == 1 && args[0] == "mic-restore") return PhoneMic.Restore();
+            Console.OutputEncoding = new UTF8Encoding(false);
+            if (!Native.SetProcessDpiAwarenessContext(Native.PerMonitorV2))
+                Native.SetThreadDpiAwarenessContext(Native.PerMonitorV2);
+
+            if (args.Length == 1 && args[0] == "screens")
+            {
+                if (!Environment.UserInteractive) return 3;
+                var displays = Screen.AllScreens.Select((screen, index) => new {
+                    id = index,
+                    width = screen.Bounds.Width,
+                    height = screen.Bounds.Height,
+                    x = screen.Bounds.X,
+                    y = screen.Bounds.Y,
+                    primary = screen.Primary
+                });
+                Console.WriteLine(Json.Serialize(displays));
+                return 0;
+            }
+            if (args.Length == 1 && args[0] == "probe")
+            {
+                if (!Native.OnOrdinaryDesktop()) return 3;
+                using (var sample = new Bitmap(16, 16))
+                using (var graphics = Graphics.FromImage(sample))
+                {
+                    graphics.CopyFromScreen(Screen.PrimaryScreen.Bounds.Location, Point.Empty, sample.Size);
+                    Console.WriteLine("Local capture API passed; no pixels exported.");
+                }
+                return 0;
+            }
+            if (args.Length == 1 && args[0] == "cursor")
+            {
+                Point position;
+                if (!Native.OnOrdinaryDesktop() || !Native.GetCursorPos(out position)) return 3;
+                Console.WriteLine(Json.Serialize(new { x = position.X, y = position.Y }));
+                return 0;
+            }
+            if (args.Length >= 1 && args[0] == "clipboard-get")
+            {
+                return HandleClipboardGet(args);
+            }
+            if (args.Length == 1 && args[0] == "clipboard-set")
+            {
+                return HandleClipboardSetText();
+            }
+            if (args.Length == 1 && args[0] == "clipboard-set-image")
+            {
+                return HandleClipboardSetImage();
+            }
+            if (args.Length == 2 && args[0] == "screenshot")
+            {
+                return HandleScreenshot(args[1]);
+            }
+            if (args.Length == 1 && args[0] == "audio")
+            {
+                return HandleAudioLoopback();
+            }
+            if (args.Length == 1 && args[0] == "lock")
+            {
+                return Environment.UserInteractive && Native.OnOrdinaryDesktop() && Native.LockWorkStation() ? 0 : 3;
+            }
+            if (args.Length != 3 || args[0] != "stream" || !Environment.UserInteractive) return 3;
+
+            int display = Int32.Parse(args[1]);
+            int quality = Int32.Parse(args[2]);
+            Rectangle initialBounds;
+            if (!TryResolveMonitorBounds(display, out initialBounds) || quality < 0 || quality > 3) return 4;
+
+            using (DesktopPower.Acquire("Private Server: live desktop session"))
+                return RunStream(display, quality, initialBounds);
+        }
+        catch
+        {
+            Console.Error.WriteLine("Windows desktop helper failed.");
+            return 5;
+        }
+    }
+
+    private static int RunStream(int display, int quality, Rectangle initialBounds)
+    {
+        lock (StateLock)
+        {
+            currentMonitor = display;
+            currentQuality = quality;
+            bounds = initialBounds;
+        }
+        protoV2 = Environment.GetEnvironmentVariable("PRIVATE_SERVER_PROTO_V2") == "1";
+        bool externalStopBar = Environment.GetEnvironmentVariable("PRIVATE_SERVER_EXTERNAL_STOPBAR") == "1";
+        if (!externalStopBar)
+        {
+            StartIndicatorOnce();
+        }
+        var input = new Thread(() => ReadInput(Console.OpenStandardInput())) { IsBackground = true };
+        input.Start();
+
+        bool localCursor = Environment.GetEnvironmentVariable("PRIVATE_SERVER_LOCAL_CURSOR") == "1";
+        try
+        {
+            using (Stream output = Console.OpenStandardOutput())
+            {
+                stdoutStream = output;
+                Thread clipWatcher = null;
+                if (protoV2)
+                {
+                    clipWatcher = new Thread(WatchClipboard) { IsBackground = true };
+                    clipWatcher.Start();
+                }
+                Capture(output, localCursor);
+            }
+        }
+        finally
+        {
+            Stop.Set();
+            HidePrivacyCurtain();
+            CloseChatBanner();
+            ReleaseMouse();
+            if (lockOnEnd)
+            {
+                try { Native.LockWorkStation(); } catch { }
+            }
+        }
+        return Volatile.Read(ref locallyStopped) != 0 ? 6 : 0;
+    }
+
+    private static bool TryResolveMonitorBounds(int display, out Rectangle rect)
+    {
+        if (display == -1)
+        {
+            rect = SystemInformation.VirtualScreen;
+            return rect.Width > 0 && rect.Height > 0;
+        }
+        var screens = Screen.AllScreens;
+        if (display >= 0 && display < screens.Length)
+        {
+            rect = screens[display].Bounds;
+            return rect.Width > 0 && rect.Height > 0;
+        }
+        rect = Rectangle.Empty;
+        return false;
+    }
+
+    private static int HandleClipboardGet(string[] args)
+    {
+        if (!Environment.UserInteractive || !Native.OnOrdinaryDesktop()) return 3;
+        uint seq = Native.GetClipboardSequenceNumber();
+        uint sinceSeq = 0;
+        if (args.Length >= 2) UInt32.TryParse(args[1], out sinceSeq);
+        if (sinceSeq != 0 && sinceSeq == seq)
+        {
+            Console.WriteLine(Json.Serialize(new { seq = seq, unchanged = true }));
+            return 0;
+        }
+
+        if (Clipboard.ContainsText())
+        {
+            string value = Clipboard.GetText(TextDataFormat.UnicodeText) ?? "";
+            int utf8Bytes = Encoding.UTF8.GetByteCount(value);
+            if (utf8Bytes > MaxClipboardTextBytes)
+            {
+                Console.WriteLine(Json.Serialize(new { seq = seq, kind = "too-large", bytes = utf8Bytes, limit = MaxClipboardTextBytes }));
+                return 0;
+            }
+            Console.WriteLine(Json.Serialize(new { seq = seq, kind = "text", text = value, bytes = utf8Bytes }));
+            return 0;
+        }
+
+        if (Clipboard.ContainsImage())
+        {
+            using (Image img = Clipboard.GetImage())
+            {
+                if (img != null)
+                {
+                    using (var ms = new MemoryStream())
+                    {
+                        img.Save(ms, ImageFormat.Png);
+                        if (ms.Length > MaxClipboardImageBytes)
+                        {
+                            Console.WriteLine(Json.Serialize(new { seq = seq, kind = "too-large", bytes = ms.Length, limit = MaxClipboardImageBytes }));
+                            return 0;
+                        }
+                        byte[] png = ms.ToArray();
+                        Console.WriteLine(Json.Serialize(new {
+                            seq = seq,
+                            kind = "image",
+                            mime = "image/png",
+                            imageBase64 = Convert.ToBase64String(png),
+                            bytes = png.Length
+                        }));
+                        return 0;
+                    }
+                }
+            }
+        }
+
+        Console.WriteLine(Json.Serialize(new { seq = seq, kind = "empty", text = "", bytes = 0 }));
+        return 0;
+    }
+
+    private static byte[] ReadStdinCapped(int maxBytes, out bool exceeded)
+    {
+        exceeded = false;
+        using (Stream stdin = Console.OpenStandardInput())
+        using (var ms = new MemoryStream())
+        {
+            byte[] buf = new byte[16384];
+            int read;
+            while ((read = stdin.Read(buf, 0, buf.Length)) > 0)
+            {
+                if (ms.Length + read > maxBytes)
+                {
+                    exceeded = true;
+                    return null;
+                }
+                ms.Write(buf, 0, read);
+            }
+            return ms.ToArray();
+        }
+    }
+
+    private static int HandleClipboardSetText()
+    {
+        if (!Environment.UserInteractive || !Native.OnOrdinaryDesktop()) return 3;
+        bool exceeded;
+        byte[] raw = ReadStdinCapped(MaxClipboardTextBytes, out exceeded);
+        if (exceeded || raw == null) return 4;
+        string value = new UTF8Encoding(false, true).GetString(raw);
+        if (value.Length == 0) Clipboard.Clear();
+        else Clipboard.SetText(value, TextDataFormat.UnicodeText);
+        uint seq = Native.GetClipboardSequenceNumber();
+        Console.WriteLine(Json.Serialize(new { ok = true, seq = seq, kind = "text", bytes = raw.Length }));
+        return 0;
+    }
+
+    private static int HandleClipboardSetImage()
+    {
+        if (!Environment.UserInteractive || !Native.OnOrdinaryDesktop()) return 3;
+        bool exceeded;
+        byte[] raw = ReadStdinCapped(MaxClipboardImageBytes, out exceeded);
+        if (exceeded || raw == null || raw.Length < PngSignature.Length) return 4;
+        for (int i = 0; i < PngSignature.Length; i++)
+        {
+            if (raw[i] != PngSignature[i]) return 4;
+        }
+        using (var ms = new MemoryStream(raw))
+        using (Image img = Image.FromStream(ms))
+        {
+            Clipboard.SetImage(img);
+        }
+        uint seq = Native.GetClipboardSequenceNumber();
+        Console.WriteLine(Json.Serialize(new { ok = true, seq = seq, kind = "image", bytes = raw.Length }));
+        return 0;
+    }
+
+    private static int HandleScreenshot(string monitorArg)
+    {
+        if (!Environment.UserInteractive || !Native.OnOrdinaryDesktop()) return 3;
+        int display;
+        if (!Int32.TryParse(monitorArg, out display)) return 4;
+        Rectangle rect;
+        if (!TryResolveMonitorBounds(display, out rect)) return 4;
+        using (var bmp = new Bitmap(rect.Width, rect.Height, PixelFormat.Format24bppRgb))
+        using (Graphics g = Graphics.FromImage(bmp))
+        using (var ms = new MemoryStream())
+        {
+            g.CopyFromScreen(rect.Location, Point.Empty, rect.Size, CopyPixelOperation.SourceCopy);
+            bmp.Save(ms, ImageFormat.Png);
+            byte[] png = ms.ToArray();
+            using (Stream output = Console.OpenStandardOutput())
+            {
+                output.Write(png, 0, png.Length);
+                output.Flush();
+            }
+        }
+        return 0;
+    }
+
+    private static int HandleAudioLoopback()
+    {
+        if (!Environment.UserInteractive) return 3;
+        return WasapiLoopback.StreamToStdout();
+    }
+
+    // After a tap, tell the phone when the focused element is a text field (PIN box, search,
+    // address bar…) so it opens its keyboard by itself. UI Automation, on its own thread:
+    // a slow or hung target app can never block input or capture.
+    private static class TextFocus
+    {
+        private static readonly AutoResetEvent Wake = new AutoResetEvent(false);
+        private static Thread worker;
+
+        internal static void Probe()
+        {
+            if (!protoV2) return;
+            lock (Wake)
+            {
+                if (worker == null)
+                {
+                    worker = new Thread(Run) { IsBackground = true, Name = "text-focus" };
+                    worker.SetApartmentState(ApartmentState.MTA);
+                    worker.Start();
+                }
+            }
+            Wake.Set();
+        }
+
+        private static void Run()
+        {
+            while (!Stop.WaitOne(0))
+            {
+                if (!Wake.WaitOne(1000)) continue;
+                Thread.Sleep(300); // let the target take focus first
+                try
+                {
+                    if (Editable()) EmitControlEvent(new { type = "text-focus" });
+                }
+                catch (Exception) { }
+            }
+        }
+
+        private static bool Editable()
+        {
+            var element = System.Windows.Automation.AutomationElement.FocusedElement;
+            if (element == null) return false;
+            var current = element.Current;
+            if (current.IsPassword) return true;
+            var kind = current.ControlType;
+            object pattern;
+            bool writableValue = element.TryGetCurrentPattern(System.Windows.Automation.ValuePattern.Pattern, out pattern) &&
+                !((System.Windows.Automation.ValuePattern)pattern).Current.IsReadOnly;
+            if (kind == System.Windows.Automation.ControlType.Edit) return true;
+            if (kind == System.Windows.Automation.ControlType.Document || kind == System.Windows.Automation.ControlType.ComboBox)
+                return writableValue;
+            return false;
+        }
+    }
+
+    private static void EmitControlEvent(object payload)
+    {
+        if (!protoV2 || stdoutStream == null || Stop.WaitOne(0)) return;
+        try
+        {
+            byte[] jsonBytes = Encoding.UTF8.GetBytes(Json.Serialize(payload));
+            lock (StreamLock)
+            {
+                if (Stop.WaitOne(0)) return;
+                WriteInt(stdoutStream, -2);
+                WriteInt(stdoutStream, jsonBytes.Length);
+                stdoutStream.Write(jsonBytes, 0, jsonBytes.Length);
+                stdoutStream.Flush();
+            }
+        }
+        catch { }
+    }
+
+    private static void WatchClipboard()
+    {
+        uint lastSeq = Native.GetClipboardSequenceNumber();
+        while (!Stop.WaitOne(350))
+        {
+            if (!Native.OnOrdinaryDesktop()) continue;
+            uint seq = Native.GetClipboardSequenceNumber();
+            if (seq != lastSeq)
+            {
+                lastSeq = seq;
+                EmitControlEvent(new { type = "clipboard-changed", seq = seq });
+            }
+        }
+    }
+
+    private static void StartIndicatorOnce()
+    {
+        if (Interlocked.Exchange(ref indicatorStarted, 1) == 0)
+        {
+            Thread indicator = new Thread(ShowIndicator) { IsBackground = true };
+            indicator.SetApartmentState(ApartmentState.STA);
+            indicator.Start();
+        }
+    }
+
+    private static void ShowIndicator()
+    {
+        Rectangle currentBounds;
+        lock (StateLock) currentBounds = bounds;
+        using (var banner = new Indicator(Stop, null))
+        {
+            banner.StartPosition = FormStartPosition.Manual;
+            banner.Location = new Point(currentBounds.Right - banner.Width - 15, currentBounds.Top + 10);
+            Native.MarkStopBar(banner.Handle);
+            Application.Run(banner);
+        }
+    }
+
+    private static void SetPrivacyMode(bool enabled)
+    {
+        if (!enabled)
+        {
+            HidePrivacyCurtain();
+            ReportPrivacy(false, true);
+            return;
+        }
+        if (privacyCurtain != null)
+        {
+            ReportPrivacy(true, true);
+            return;
+        }
+        var ready = new ManualResetEvent(false);
+        bool supported = false;
+        Thread curtainThread = new Thread(delegate()
+        {
+            try
+            {
+                var form = new PrivacyCurtain(Stop);
+                form.HandleCreated += delegate
+                {
+                    supported = Native.SetWindowDisplayAffinity(form.Handle, 0x00000011);
+                };
+                form.Shown += delegate
+                {
+                    if (!supported)
+                    {
+                        form.Close();
+                    }
+                    else
+                    {
+                        privacyCurtain = form;
+                        Native.RaiseStopBars();
+                    }
+                    ready.Set();
+                };
+                if (!form.IsDisposed) Application.Run(form);
+            }
+            catch
+            {
+                ready.Set();
+            }
+            finally
+            {
+                privacyCurtain = null;
+            }
+        }) { IsBackground = true };
+        curtainThread.SetApartmentState(ApartmentState.STA);
+        curtainThread.Start();
+        ready.WaitOne(2000);
+        ReportPrivacy(supported, supported);
+    }
+
+    private static void ReportPrivacy(bool active, bool supported)
+    {
+        // Only a fixed status marker, read by the parent process; no content is logged.
+        Console.Error.WriteLine(active ? "PS_PRIVACY_ON" : "PS_PRIVACY_OFF");
+        EmitControlEvent(new { type = "privacy-state", active = active, supported = supported });
+    }
+
+    private static void StopFromLaptop()
+    {
+        Interlocked.Exchange(ref locallyStopped, 1);
+        Stop.Set();
+    }
+
+    private static void HidePrivacyCurtain()
+    {
+        var form = privacyCurtain;
+        privacyCurtain = null;
+        if (form != null && !form.IsDisposed)
+        {
+            try { form.BeginInvoke((MethodInvoker)delegate { form.Close(); }); } catch { }
+        }
+    }
+
+    private static void ShowChatMessage(string text)
+    {
+        if (String.IsNullOrEmpty(text)) return;
+        var existing = chatBanner;
+        if (existing != null && !existing.IsDisposed)
+        {
+            try { existing.BeginInvoke((MethodInvoker)delegate { existing.SetIncoming(text); }); return; }
+            catch { }
+        }
+        Thread thread = new Thread(delegate()
+        {
+            try
+            {
+                Rectangle currentBounds;
+                lock (StateLock) currentBounds = bounds;
+                var form = new ChatBanner(Stop, text, delegate(string reply)
+                {
+                    EmitControlEvent(new { type = "chat", from = "laptop", text = reply });
+                });
+                form.StartPosition = FormStartPosition.Manual;
+                form.Location = new Point(currentBounds.Right - form.Width - 15, currentBounds.Top + 56);
+                chatBanner = form;
+                Application.Run(form);
+            }
+            catch { }
+            finally { chatBanner = null; }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+    }
+
+    private static void CloseChatBanner()
+    {
+        var form = chatBanner;
+        chatBanner = null;
+        if (form != null && !form.IsDisposed)
+        {
+            try { form.BeginInvoke((MethodInvoker)delegate { form.Close(); }); } catch { }
+        }
+    }
+
+    private static void WriteInt(Stream output, int value)
+    {
+        byte[] bytes = { (byte)(value >> 24), (byte)(value >> 16), (byte)(value >> 8), (byte)value };
+        output.Write(bytes, 0, bytes.Length);
+    }
+
+    private static void Capture(Stream output, bool localCursor)
+    {
+        int[] maxWidths = { 800, 1200, 1600, 1920 };
+        int[] maxHeights = { 600, 900, 1200, 1080 };
+        int[] defaultFps = { 8, 12, 20, 24 };
+        long[] jpegQualities = { 50L, 62L, 75L, 82L };
+        ImageCodecInfo codec = ImageCodecInfo.GetImageEncoders().First(item => item.FormatID == ImageFormat.Jpeg.Guid);
+
+        while (!Stop.WaitOne(0))
+        {
+            Rectangle activeBounds;
+            int activeQuality;
+            int activeFpsOverride;
+            lock (StateLock)
+            {
+                activeBounds = bounds;
+                activeQuality = Math.Max(0, Math.Min(3, currentQuality));
+                activeFpsOverride = currentFpsOverride;
+                configChanged = false;
+            }
+
+            int maxWidth = maxWidths[activeQuality];
+            int maxHeight = maxHeights[activeQuality];
+            int fps = activeFpsOverride >= 4 && activeFpsOverride <= 30 ? activeFpsOverride : defaultFps[activeQuality];
+            long jpeg = jpegQualities[activeQuality];
+
+            double scale = Math.Min(1.0, Math.Min((double)maxWidth / activeBounds.Width, (double)maxHeight / activeBounds.Height));
+            int width = Math.Max(1, (int)(activeBounds.Width * scale));
+            int height = Math.Max(1, (int)(activeBounds.Height * scale));
+
+            using (var raw = new Bitmap(activeBounds.Width, activeBounds.Height, PixelFormat.Format24bppRgb))
+            using (var scaled = new Bitmap(width, height, PixelFormat.Format24bppRgb))
+            using (Graphics grab = Graphics.FromImage(raw))
+            using (Graphics resize = Graphics.FromImage(scaled))
+            using (var setting = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, jpeg))
+            using (var parameters = new EncoderParameters(1))
+            using (var packet = new MemoryStream())
+            {
+                parameters.Param[0] = setting;
+                resize.InterpolationMode = activeQuality >= 2 ? InterpolationMode.Bilinear : InterpolationMode.Low;
+                byte[] previous = null;
+                Stopwatch lastSent = Stopwatch.StartNew();
+
+                while (!Stop.WaitOne(0))
+                {
+                    bool restartLoop;
+                    lock (StateLock) restartLoop = configChanged;
+                    if (restartLoop) break;
+
+                    var frameTime = Stopwatch.StartNew();
+                    bool ready = Native.InputAllowed();
+                    if (!ready)
+                    {
+                        ReleaseMouse();
+                        lock (StreamLock)
+                        {
+                            WriteInt(output, 0);
+                            output.Flush();
+                        }
+                        previous = null;
+                        Stop.WaitOne(1000);
+                        continue;
+                    }
+                    try { grab.CopyFromScreen(activeBounds.Location, Point.Empty, activeBounds.Size, CopyPixelOperation.SourceCopy); }
+                    catch (System.ComponentModel.Win32Exception)
+                    {
+                        if (Native.InputAllowed()) throw;
+                        Stop.WaitOne(100); // desktop switch in progress (lock/unlock)
+                        continue;
+                    }
+                    if (!Native.InputAllowed()) continue;
+
+                    bool sendCursorSeed = localCursor && previous == null;
+                    Point seedPointer = Point.Empty;
+                    bool seedInside = false;
+                    if (sendCursorSeed)
+                    {
+                        seedInside = Native.GetCursorPos(out seedPointer) && activeBounds.Contains(seedPointer);
+                    }
+                    else if (!localCursor)
+                    {
+                        Point pointer;
+                        if (Native.GetCursorPos(out pointer) && activeBounds.Contains(pointer))
+                            Cursors.Arrow.Draw(grab, new Rectangle(pointer.X - activeBounds.Left, pointer.Y - activeBounds.Top, 18, 22));
+                    }
+
+                    resize.DrawImage(raw, new Rectangle(0, 0, width, height));
+                    packet.Position = 0;
+                    packet.SetLength(0);
+                    scaled.Save(packet, codec, parameters);
+                    byte[] frame = packet.ToArray();
+                    if ((previous == null || lastSent.ElapsedMilliseconds >= 1100 || !previous.SequenceEqual(frame)) && Native.InputAllowed())
+                    {
+                        lock (StreamLock)
+                        {
+                            if (sendCursorSeed)
+                            {
+                                WriteInt(output, -1);
+                                WriteInt(output, seedInside ? seedPointer.X - activeBounds.Left : -1);
+                                WriteInt(output, seedInside ? seedPointer.Y - activeBounds.Top : -1);
+                                WriteInt(output, activeBounds.Width);
+                                WriteInt(output, activeBounds.Height);
+                            }
+                            WriteInt(output, frame.Length);
+                            output.Write(frame, 0, frame.Length);
+                            output.Flush();
+                        }
+                        previous = frame;
+                        lastSent.Restart();
+                    }
+                    Stop.WaitOne(Math.Max(1, 1000 / fps - (int)frameTime.ElapsedMilliseconds));
+                }
+            }
+        }
+    }
+
+    private static void HandleControlMessage(Dictionary<string, object> control)
+    {
+        string cmd = control.ContainsKey("control") ? Convert.ToString(control["control"]) : "";
+        if (cmd == "release-input")
+        {
+            ReleaseMouse();
+            return;
+        }
+        if (cmd == "show-indicator")
+        {
+            StartIndicatorOnce();
+            return;
+        }
+        if (cmd == "monitor" && control.ContainsKey("monitor"))
+        {
+            int mon = Convert.ToInt32(control["monitor"]);
+            Rectangle nextBounds;
+            if (TryResolveMonitorBounds(mon, out nextBounds))
+            {
+                lock (StateLock)
+                {
+                    currentMonitor = mon;
+                    bounds = nextBounds;
+                    configChanged = true;
+                }
+                EmitControlEvent(new { type = "monitor-changed", monitor = mon, width = nextBounds.Width, height = nextBounds.Height });
+            }
+            return;
+        }
+        if (cmd == "quality")
+        {
+            lock (StateLock)
+            {
+                if (control.ContainsKey("quality"))
+                {
+                    int q = Convert.ToInt32(control["quality"]);
+                    if (q >= 0 && q <= 3) currentQuality = q;
+                }
+                if (control.ContainsKey("fps"))
+                {
+                    int f = Convert.ToInt32(control["fps"]);
+                    currentFpsOverride = (f >= 4 && f <= 30) ? f : 0;
+                }
+                configChanged = true;
+            }
+            return;
+        }
+        if (cmd == "privacy" && control.ContainsKey("enabled"))
+        {
+            SetPrivacyMode(Convert.ToBoolean(control["enabled"]));
+            return;
+        }
+        if (cmd == "lock-on-end" && control.ContainsKey("enabled"))
+        {
+            lockOnEnd = Convert.ToBoolean(control["enabled"]);
+            return;
+        }
+        if (cmd == "lock-now")
+        {
+            try { Native.LockWorkStation(); } catch { }
+            return;
+        }
+        if (cmd == "chat" && control.ContainsKey("text"))
+        {
+            string msg = Convert.ToString(control["text"]) ?? "";
+            if (msg.Length > 500) msg = msg.Substring(0, 500);
+            ShowChatMessage(msg);
+        }
+    }
+
+    private static void ReadInput(Stream stream)
+    {
+        Native.SetThreadDpiAwarenessContext(Native.PerMonitorV2);
+        using (var input = new StreamReader(stream, new UTF8Encoding(false), false, 4096, false))
+        {
+            try
+            {
+                string line;
+                while (!Stop.WaitOne(0) && (line = input.ReadLine()) != null)
+                {
+                    if (line.Length > 14000) break;
+                    string trimmed = line.TrimStart();
+                    if (trimmed.StartsWith("{"))
+                    {
+                        if (Stop.WaitOne(0)) break;
+                        var control = Json.Deserialize<Dictionary<string, object>>(line);
+                        if (control != null && control.ContainsKey("control"))
+                        {
+                            HandleControlMessage(control);
+                        }
+                        continue;
+                    }
+                    var events = Json.Deserialize<Dictionary<string, object>[]>(line);
+                    lock (InputLock)
+                    {
+                        if (Stop.WaitOne(0)) break;
+                        if (!Native.InputAllowed()) continue;
+                        foreach (var item in events)
+                        {
+                            if (Stop.WaitOne(0)) break;
+                            Apply(item);
+                        }
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                ReleaseMouse();
+                Stop.Set();
+            }
+        }
+    }
+
+    internal static int MapCoordinate(double normalized, int origin, int size)
+    {
+        return origin + (int)Math.Round(Math.Max(0, Math.Min(1, normalized)) * (size - 1), MidpointRounding.AwayFromZero);
+    }
+
+    private static void Apply(Dictionary<string, object> item)
+    {
+        Rectangle currentBounds;
+        lock (StateLock) currentBounds = bounds;
+        switch ((string)item["op"])
+        {
+            case "move":
+                int x = MapCoordinate(Convert.ToDouble(item["x"]), currentBounds.Left, currentBounds.Width);
+                int y = MapCoordinate(Convert.ToDouble(item["y"]), currentBounds.Top, currentBounds.Height);
+                if (Native.InputAllowed()) Native.SetCursorPos(x, y);
+                break;
+            case "left-down": left = true; Native.Mouse(0x0002, 0); break;
+            case "left-up": left = false; Native.Mouse(0x0004, 0); TextFocus.Probe(); break;
+            case "right-down": right = true; Native.Mouse(0x0008, 0); break;
+            case "right-up": right = false; Native.Mouse(0x0010, 0); break;
+            case "wheel":
+                int vertical = Convert.ToInt32(item["delta"]);
+                if (vertical != 0) Native.Mouse(0x0800, vertical * 120);
+                object deltaX;
+                item.TryGetValue("deltaX", out deltaX);
+                int horizontal = Convert.ToInt32(deltaX);
+                if (horizontal != 0) Native.Mouse(0x1000, horizontal * 120);
+                break;
+            case "key": Native.Chord(Convert.ToInt32(item["key"]), Convert.ToInt32(item["mod"])); break;
+            case "text": Native.Type((string)item["text"]); break;
+        }
+    }
+
+    private static void ReleaseMouse()
+    {
+        lock (InputLock)
+        {
+            if (left) { Native.Mouse(0x0004, 0); left = false; }
+            if (right) { Native.Mouse(0x0010, 0); right = false; }
+        }
+    }
+
+    private sealed class Indicator : Form
+    {
+        private readonly System.Windows.Forms.Timer timer;
+        protected override bool ShowWithoutActivation { get { return true; } }
+        protected override CreateParams CreateParams
+        {
+            get { var value = base.CreateParams; value.ExStyle |= 0x08000000; return value; }
+        }
+        internal Indicator(ManualResetEvent stop, Func<bool> desktopStillActive)
+        {
+            TopMost = true;
+            ShowInTaskbar = false;
+            FormBorderStyle = FormBorderStyle.None;
+            ClientSize = new Size(298, 38);
+            BackColor = Color.FromArgb(29, 42, 34);
+            ForeColor = Color.White;
+            var status = new Label { Text = "Private Server • Remote control active", Left = 9, Top = 10, Width = 226, Height = 19 };
+            var cancel = new Button { Text = "Stop", Left = 233, Top = 4, Width = 59, Height = 29, FlatStyle = FlatStyle.Flat };
+            cancel.Click += delegate { StopFromLaptop(); Close(); };
+            Controls.Add(status);
+            Controls.Add(cancel);
+            timer = new System.Windows.Forms.Timer { Interval = 200 };
+            timer.Tick += delegate { if (stop.WaitOne(0) || (desktopStillActive != null && !desktopStillActive())) Close(); };
+            timer.Start();
+        }
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && timer != null) timer.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
+    private sealed class PrivacyCurtain : Form
+    {
+        private readonly System.Windows.Forms.Timer timer;
+        protected override bool ShowWithoutActivation { get { return true; } }
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                // WS_EX_NOACTIVATE (0x08000000) | WS_EX_TRANSPARENT (0x20) | WS_EX_LAYERED (0x80000) | WS_EX_TOOLWINDOW (0x80)
+                cp.ExStyle |= 0x080800A0;
+                return cp;
+            }
+        }
+        internal PrivacyCurtain(ManualResetEvent stop)
+        {
+            TopMost = true;
+            ShowInTaskbar = false;
+            FormBorderStyle = FormBorderStyle.None;
+            BackColor = Color.Black;
+            StartPosition = FormStartPosition.Manual;
+            Rectangle vs = SystemInformation.VirtualScreen;
+            Location = vs.Location;
+            Size = vs.Size;
+            var notice = new Label
+            {
+                Text = "Private Server • Privacy mode active (click Stop bar to end)",
+                ForeColor = Color.FromArgb(140, 160, 145),
+                AutoSize = true,
+                Font = new Font("Segoe UI", 12F, FontStyle.Regular)
+            };
+            notice.Location = new Point(24, 24);
+            Controls.Add(notice);
+            timer = new System.Windows.Forms.Timer { Interval = 200 };
+            timer.Tick += delegate { if (stop.WaitOne(0)) Close(); };
+            timer.Start();
+        }
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && timer != null) timer.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
+    private sealed class ChatBanner : Form
+    {
+        private readonly System.Windows.Forms.Timer timer;
+        private readonly Label messageLabel;
+        private readonly TextBox replyBox;
+        protected override bool ShowWithoutActivation { get { return true; } }
+        internal ChatBanner(ManualResetEvent stop, string initialText, Action<string> onReply)
+        {
+            TopMost = true;
+            ShowInTaskbar = false;
+            FormBorderStyle = FormBorderStyle.FixedToolWindow;
+            Text = "Private Server • Chat";
+            ClientSize = new Size(320, 108);
+            BackColor = Color.FromArgb(24, 33, 27);
+            ForeColor = Color.White;
+            messageLabel = new Label
+            {
+                Text = initialText,
+                Left = 10,
+                Top = 8,
+                Width = 300,
+                Height = 52,
+                ForeColor = Color.White
+            };
+            replyBox = new TextBox { Left = 10, Top = 68, Width = 225, Height = 26 };
+            var sendBtn = new Button { Text = "Send", Left = 242, Top = 66, Width = 68, Height = 28, FlatStyle = FlatStyle.Flat };
+            sendBtn.Click += delegate
+            {
+                string reply = replyBox.Text.Trim();
+                if (reply.Length > 0)
+                {
+                    if (reply.Length > 500) reply = reply.Substring(0, 500);
+                    replyBox.Text = "";
+                    onReply(reply);
+                }
+            };
+            Controls.Add(messageLabel);
+            Controls.Add(replyBox);
+            Controls.Add(sendBtn);
+            timer = new System.Windows.Forms.Timer { Interval = 250 };
+            timer.Tick += delegate { if (stop.WaitOne(0)) Close(); };
+            timer.Start();
+        }
+        internal void SetIncoming(string text)
+        {
+            messageLabel.Text = text;
+        }
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && timer != null) timer.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
+    private static class WasapiLoopback
+    {
+        private const int AUDCLNT_SHAREMODE_SHARED = 0;
+        private const uint AUDCLNT_STREAMFLAGS_LOOPBACK = 0x00020000;
+        private const uint AUDCLNT_BUFFERFLAGS_SILENT = 0x2;
+        private const ushort WAVE_FORMAT_PCM = 1;
+        private const ushort WAVE_FORMAT_IEEE_FLOAT = 3;
+        private const ushort WAVE_FORMAT_EXTENSIBLE = 0xFFFE;
+        private static readonly Guid KSDATAFORMAT_SUBTYPE_IEEE_FLOAT = new Guid("00000003-0000-0010-8000-00aa00389b71");
+
+        [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
+        private class MMDeviceEnumeratorCom { }
+
+        [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("A95664D2-9614-4F35-A746-DE8DB63617E6")]
+        private interface IMMDeviceEnumerator
+        {
+            int EnumAudioEndpoints(int dataFlow, int dwStateMask, out IntPtr ppDevices);
+            int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppEndpoint);
+        }
+
+        [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("D666063F-1587-4E43-81F1-B948E807363F")]
+        private interface IMMDevice
+        {
+            int Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
+        }
+
+        [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2")]
+        private interface IAudioClient
+        {
+            int Initialize(int shareMode, uint streamFlags, long hnsBufferDuration, long hnsPeriodicity, IntPtr pFormat, ref Guid audioSessionGuid);
+            int GetBufferSize(out uint pNumBufferFrames);
+            int GetStreamLatency(out long phnsLatency);
+            int GetCurrentPadding(out uint pNumPaddingFrames);
+            int IsFormatSupported(int shareMode, IntPtr pFormat, out IntPtr ppClosestMatch);
+            int GetMixFormat(out IntPtr ppDeviceFormat);
+            int GetDevicePeriod(out long phnsDefaultDevicePeriod, out long phnsMinimumDevicePeriod);
+            int Start();
+            int Stop();
+            int Reset();
+            int SetEventHandle(IntPtr eventHandle);
+            int GetService(ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object ppv);
+        }
+
+        [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("C8ADBD64-E71E-48a0-A4DE-185C395CD317")]
+        private interface IAudioCaptureClient
+        {
+            int GetBuffer(out IntPtr ppData, out uint pNumFramesToRead, out uint pdwFlags, out ulong pu64DevicePosition, out ulong pu64QPCPosition);
+            int ReleaseBuffer(uint numFramesRead);
+            int GetNextPacketSize(out uint pNumFramesInNextPacket);
+        }
+
+        internal static int StreamToStdout()
+        {
+            var stopEvent = new ManualResetEvent(false);
+            var stdinWatch = new Thread(delegate()
+            {
+                try
+                {
+                    using (Stream stdin = Console.OpenStandardInput())
+                    {
+                        byte[] buf = new byte[16];
+                        while (stdin.Read(buf, 0, buf.Length) > 0) { }
+                    }
+                }
+                catch { }
+                finally { stopEvent.Set(); }
+            }) { IsBackground = true };
+            stdinWatch.Start();
+
+            IMMDeviceEnumerator enumerator = null;
+            IMMDevice device = null;
+            IAudioClient client = null;
+            IAudioCaptureClient capture = null;
+            IntPtr formatPtr = IntPtr.Zero;
+            try
+            {
+                enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
+                int hr = enumerator.GetDefaultAudioEndpoint(0, 0, out device); // eRender=0, eConsole=0
+                if (hr != 0 || device == null) return 3;
+
+                Guid iidAudioClient = new Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2");
+                object clientObj;
+                hr = device.Activate(ref iidAudioClient, 23, IntPtr.Zero, out clientObj);
+                if (hr != 0 || clientObj == null) return 3;
+                client = (IAudioClient)clientObj;
+
+                hr = client.GetMixFormat(out formatPtr);
+                if (hr != 0 || formatPtr == IntPtr.Zero) return 3;
+
+                ushort formatTag = (ushort)Marshal.ReadInt16(formatPtr, 0);
+                ushort inChannels = (ushort)Marshal.ReadInt16(formatPtr, 2);
+                int sampleRate = Marshal.ReadInt32(formatPtr, 4);
+                ushort bitsPerSample = (ushort)Marshal.ReadInt16(formatPtr, 14);
+                bool isFloat = formatTag == WAVE_FORMAT_IEEE_FLOAT;
+                if (formatTag == WAVE_FORMAT_EXTENSIBLE)
+                {
+                    byte[] subBytes = new byte[16];
+                    Marshal.Copy(new IntPtr(formatPtr.ToInt64() + 24), subBytes, 0, 16);
+                    isFloat = new Guid(subBytes) == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
+                }
+                if (sampleRate < 8000 || sampleRate > 192000 || inChannels < 1 || inChannels > 8) return 3;
+                if (!isFloat && !(formatTag == WAVE_FORMAT_PCM && bitsPerSample == 16)) return 3;
+
+                Guid sessionGuid = Guid.Empty;
+                hr = client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 2000000, 0, formatPtr, ref sessionGuid);
+                if (hr != 0) return 3;
+
+                Guid iidCapture = new Guid("C8ADBD64-E71E-48a0-A4DE-185C395CD317");
+                object captureObj;
+                hr = client.GetService(ref iidCapture, out captureObj);
+                if (hr != 0 || captureObj == null) return 3;
+                capture = (IAudioCaptureClient)captureObj;
+
+                int outChannels = inChannels >= 2 ? 2 : 1;
+                hr = client.Start();
+                if (hr != 0) return 3;
+
+                using (Stream output = Console.OpenStandardOutput())
+                {
+                    byte[] header = {
+                        (byte)(sampleRate >> 24), (byte)(sampleRate >> 16), (byte)(sampleRate >> 8), (byte)sampleRate,
+                        (byte)(outChannels >> 8), (byte)outChannels,
+                        0, 16
+                    };
+                    output.Write(header, 0, header.Length);
+                    output.Flush();
+
+                    byte[] pcmBuf = new byte[65536];
+                    float[] floatBuf = new float[16384];
+                    short[] shortBuf = new short[16384];
+
+                    while (!stopEvent.WaitOne(10))
+                    {
+                        uint packetFrames;
+                        while (capture.GetNextPacketSize(out packetFrames) == 0 && packetFrames > 0)
+                        {
+                            IntPtr dataPtr;
+                            uint framesRead;
+                            uint flags;
+                            ulong devPos, qpcPos;
+                            if (capture.GetBuffer(out dataPtr, out framesRead, out flags, out devPos, out qpcPos) != 0) break;
+                            try
+                            {
+                                int outBytes = (int)framesRead * outChannels * 2;
+                                if (pcmBuf.Length < outBytes) pcmBuf = new byte[outBytes];
+                                if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || dataPtr == IntPtr.Zero)
+                                {
+                                    Array.Clear(pcmBuf, 0, outBytes);
+                                }
+                                else if (isFloat)
+                                {
+                                    int sampleCount = (int)framesRead * inChannels;
+                                    if (floatBuf.Length < sampleCount) floatBuf = new float[sampleCount];
+                                    Marshal.Copy(dataPtr, floatBuf, 0, sampleCount);
+                                    int pos = 0;
+                                    for (int f = 0; f < (int)framesRead; f++)
+                                    {
+                                        int baseIdx = f * inChannels;
+                                        for (int c = 0; c < outChannels; c++)
+                                        {
+                                            float s = floatBuf[baseIdx + c];
+                                            if (s > 1f) s = 1f;
+                                            else if (s < -1f) s = -1f;
+                                            short v = (short)(s * 32767f);
+                                            pcmBuf[pos++] = (byte)(v & 0xFF);
+                                            pcmBuf[pos++] = (byte)((v >> 8) & 0xFF);
+                                        }
+                                    }
+                                }
+                                else
+                                {
+                                    int sampleCount = (int)framesRead * inChannels;
+                                    if (shortBuf.Length < sampleCount) shortBuf = new short[sampleCount];
+                                    Marshal.Copy(dataPtr, shortBuf, 0, sampleCount);
+                                    int pos = 0;
+                                    for (int f = 0; f < (int)framesRead; f++)
+                                    {
+                                        int baseIdx = f * inChannels;
+                                        for (int c = 0; c < outChannels; c++)
+                                        {
+                                            short v = shortBuf[baseIdx + c];
+                                            pcmBuf[pos++] = (byte)(v & 0xFF);
+                                            pcmBuf[pos++] = (byte)((v >> 8) & 0xFF);
+                                        }
+                                    }
+                                }
+                                output.Write(pcmBuf, 0, outBytes);
+                            }
+                            finally
+                            {
+                                capture.ReleaseBuffer(framesRead);
+                            }
+                        }
+                        output.Flush();
+                    }
+                }
+                return 0;
+            }
+            catch
+            {
+                return 0;
+            }
+            finally
+            {
+                if (client != null) { try { client.Stop(); } catch { } Marshal.ReleaseComObject(client); }
+                if (capture != null) Marshal.ReleaseComObject(capture);
+                if (formatPtr != IntPtr.Zero) Marshal.FreeCoTaskMem(formatPtr);
+                if (device != null) Marshal.ReleaseComObject(device);
+                if (enumerator != null) Marshal.ReleaseComObject(enumerator);
+            }
+        }
+    }
+
+    internal static class Native
+    {
+        private const string StopBarProperty = "PrivateServer.Desktop.StopBar";
+        private delegate bool VisitWindow(IntPtr window, IntPtr state);
+        [DllImport("user32.dll")] private static extern bool EnumWindows(VisitWindow visit, IntPtr state);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool SetProp(IntPtr window, string name, IntPtr value);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr GetProp(IntPtr window, string name);
+        [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr window, IntPtr after,
+            int x, int y, int width, int height, uint flags);
+        internal static void MarkStopBar(IntPtr window)
+        {
+            SetProp(window, StopBarProperty, new IntPtr(1));
+        }
+
+        internal static void RaiseStopBars()
+        {
+            EnumWindows(delegate(IntPtr window, IntPtr state)
+            {
+                if (GetProp(window, StopBarProperty) != IntPtr.Zero)
+                    SetWindowPos(window, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+                return true;
+            }, IntPtr.Zero);
+        }
+        internal static readonly IntPtr PerMonitorV2 = new IntPtr(-4);
+        private const uint KeyUp = 2, Unicode = 4, Extended = 1;
+        [DllImport("user32.dll")] internal static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+        [DllImport("user32.dll")] internal static extern IntPtr SetThreadDpiAwarenessContext(IntPtr value);
+        [DllImport("user32.dll")] internal static extern bool SetCursorPos(int x, int y);
+        [DllImport("user32.dll")] internal static extern bool GetCursorPos(out Point position);
+        [DllImport("user32.dll")] internal static extern uint GetClipboardSequenceNumber();
+        [DllImport("user32.dll")] internal static extern bool LockWorkStation();
+        [DllImport("user32.dll", SetLastError = true)] internal static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
+        [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+        [DllImport("user32.dll")] private static extern bool CloseDesktop(IntPtr desktop);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool GetUserObjectInformation(IntPtr handle, int index, StringBuilder value, int capacity, out int returned);
+        [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint count, Input[] inputs, int size);
+
+        [StructLayout(LayoutKind.Sequential)] private struct MouseInput
+        { internal int x, y; internal int data; internal uint flags, time; internal IntPtr extra; }
+        [StructLayout(LayoutKind.Sequential)] private struct KeyboardInput
+        { internal ushort key, scan; internal uint flags, time; internal IntPtr extra; }
+        [StructLayout(LayoutKind.Explicit)] private struct InputValue
+        { [FieldOffset(0)] internal MouseInput mouse; [FieldOffset(0)] internal KeyboardInput keyboard; }
+        [StructLayout(LayoutKind.Sequential)] private struct Input
+        { internal uint type; internal InputValue value; }
+
+        private static readonly uint ProcessSession = (uint)Process.GetCurrentProcess().SessionId;
+        [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode)]
+        private static extern bool WTSQuerySessionInformation(IntPtr server, uint session, int infoClass, out IntPtr buffer, out uint bytes);
+        [DllImport("wtsapi32.dll")] private static extern void WTSFreeMemory(IntPtr buffer);
+
+        internal static bool OnOrdinaryDesktop() { return InputAllowed(); }
+
+        internal static bool InputAllowed()
+        {
+            if (!SameDesktop(InputDesktopName(), "Default")) return false;
+            const int WTSSessionInfoEx = 25, WTSActive = 0, SessionUnlocked = 1;
+            IntPtr buffer;
+            uint bytes;
+            if (!WTSQuerySessionInformation(IntPtr.Zero, ProcessSession, WTSSessionInfoEx, out buffer, out bytes)) return false;
+            try
+            {
+                // x64 WTSINFOEX contains SessionId, SessionState and SessionFlags after its aligned level field.
+                return bytes >= 20 && Marshal.ReadInt32(buffer) == 1 &&
+                    unchecked((uint)Marshal.ReadInt32(buffer, 8)) == ProcessSession &&
+                    Marshal.ReadInt32(buffer, 12) == WTSActive && Marshal.ReadInt32(buffer, 16) == SessionUnlocked;
+            }
+            finally { WTSFreeMemory(buffer); }
+        }
+
+        private static bool SameDesktop(string first, string second)
+        {
+            return String.Equals(first, second, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string InputDesktopName()
+        {
+            IntPtr desktop = OpenInputDesktop(0, false, 1);
+            if (desktop == IntPtr.Zero) return null;
+            try { return DesktopName(desktop); }
+            finally { CloseDesktop(desktop); }
+        }
+
+        private static string DesktopName(IntPtr desktop)
+        {
+            var name = new StringBuilder(64);
+            int unused;
+            return GetUserObjectInformation(desktop, 2, name, name.Capacity * 2, out unused) ? name.ToString() : null;
+        }
+
+        private static void Send(Input[] events)
+        {
+            if (events.Length > 0 && InputAllowed()) SendInput((uint)events.Length, events, Marshal.SizeOf(typeof(Input)));
+        }
+
+        internal static void Mouse(uint flags, int delta)
+        {
+            Send(new[] { new Input { value = new InputValue { mouse = new MouseInput { flags = flags, data = delta } } } });
+        }
+
+        [DllImport("user32.dll")] private static extern uint MapVirtualKey(uint code, uint mapType);
+
+        private static Input Key(int key, int scan, uint flags)
+        {
+            // Real scan codes: LogonUI / the PIN box ignore keys that carry none.
+            if ((flags & Unicode) == 0 && scan == 0 && key != 0) scan = (int)MapVirtualKey((uint)key, 0);
+            return new Input {
+                type = 1,
+                value = new InputValue {
+                    keyboard = new KeyboardInput { key = (ushort)key, scan = (ushort)scan, flags = flags }
+                }
+            };
+        }
+
+        private static bool IsExtended(int key)
+        {
+            return (key >= 0x21 && key <= 0x28)
+                || key == 0x2c // PrtScn
+                || key == 0x2d // Insert
+                || key == 0x2e // Delete
+                || key == 0x5b // LWin
+                || key == 0x5c // RWin
+                || key == 0x5d // Apps/Menu
+                || key == 0x6f; // Numpad Divide
+        }
+
+        internal static void Chord(int key, int modifiers)
+        {
+            int[] modifiersKeys = { 0x10, 0x11, 0x12, 0x5b };
+            var events = new List<Input>();
+            for (int bit = 0; bit < modifiersKeys.Length; bit++)
+                if ((modifiers & (1 << bit)) != 0) events.Add(Key(modifiersKeys[bit], 0, IsExtended(modifiersKeys[bit]) ? Extended : 0));
+            uint extended = IsExtended(key) ? Extended : 0;
+            events.Add(Key(key, 0, extended));
+            events.Add(Key(key, 0, extended | KeyUp));
+            for (int bit = modifiersKeys.Length - 1; bit >= 0; bit--)
+                if ((modifiers & (1 << bit)) != 0) events.Add(Key(modifiersKeys[bit], 0, KeyUp | (IsExtended(modifiersKeys[bit]) ? Extended : 0)));
+            Send(events.ToArray());
+        }
+
+        internal static void Type(string text)
+        {
+            var events = new List<Input>();
+            foreach (char character in text)
+            {
+                if (character == '\r') continue;
+                if (character == '\n') { events.Add(Key(13, 0, 0)); events.Add(Key(13, 0, KeyUp)); }
+                else if (character == '\t') { events.Add(Key(9, 0, 0)); events.Add(Key(9, 0, KeyUp)); }
+                else if (!Char.IsControl(character))
+                {
+                    char typed = character;
+                    // Arabic-Indic digits from an Arabic phone keyboard -> 0-9.
+                    if (typed >= '٠' && typed <= '٩') typed = (char)('0' + (typed - '٠'));
+                    else if (typed >= '۰' && typed <= '۹') typed = (char)('0' + (typed - '۰'));
+                    events.Add(Key(0, typed, Unicode));
+                    events.Add(Key(0, typed, Unicode | KeyUp));
+                }
+            }
+            Send(events.ToArray());
+        }
+    }
+}

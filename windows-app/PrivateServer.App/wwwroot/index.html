@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none';">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Private Server</title>
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="titlebar">
+      <div class="tb-start">
+        <div class="brand">
+          <div class="brand-mark">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2L20 6L19 15L16 19L12 22L8 19L5 15L4 6L12 2Z"/>
+              <path d="M8.5 12.2L11 14.7L15.8 9.6"/>
+            </svg>
+          </div>
+          <span class="brand-name" id="brandName">Private Server</span>
+        </div>
+        <div class="role-switch" role="tablist">
+          <button class="role-btn active" id="roleServerBtn" type="button">
+            <span class="dot live" id="serverRoleDot"></span>
+            <span id="roleServerLabel">السيرفر</span>
+          </button>
+          <button class="role-btn" id="roleClientBtn" type="button">
+            <span class="dot sky"></span>
+            <span id="roleClientLabel">الكلاينت</span>
+          </button>
+        </div>
+      </div>
+      <div class="tb-end">
+        <button class="alert-chip hidden" id="activeSessionChip" type="button">
+          <span class="dot warn"></span>
+          <span id="activeSessionChipText"></span>
+        </button>
+        <button class="icon-btn" id="themeBtn" type="button"></button>
+        <button class="icon-btn" id="langBtn" type="button"></button>
+      </div>
+    </header>
+
+    <div class="app-body">
+      <aside class="sidebar">
+        <nav class="nav-group" id="navServerGroup"></nav>
+        <nav class="nav-group" id="navClientGroup"></nav>
+        <div class="side-card" id="sideSummaryCard">
+          <div class="side-card-title">
+            <span id="sideCardTitle">Tailscale</span>
+            <span class="dot live" id="sideCardDot"></span>
+          </div>
+          <div class="side-card-host ltr" id="sideCardHost">—</div>
+          <div class="row-sub ltr" id="sideCardFp">—</div>
+        </div>
+      </aside>
+      <main class="main" id="mainView"></main>
+    </div>
+
+    <footer class="statusbar">
+      <div class="sb-group">
+        <span id="sbPipeStatus"></span>
+        <span class="ltr" id="sbPorts">127.0.0.1:4872 · TLS :10000</span>
+      </div>
+      <div class="sb-group">
+        <span id="sbKeyStatus"></span>
+        <span class="ltr" id="sbVersion">v1.2.0</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Untrusted Device Control Approval Modal -->
+  <div class="modal-backdrop hidden" id="approvalModal">
+    <div class="modal">
+      <div class="card-head">
+        <div class="card-title" id="approvalModalTitle"></div>
+        <span class="pill gold ltr" id="approvalCountdown">30s</span>
+      </div>
+      <div class="card-sub" id="approvalModalBody"></div>
+      <div class="kv-grid" id="approvalDetails"></div>
+      <div class="bar-track"><div class="bar-fill gold" id="approvalProgress" style="width:100%"></div></div>
+      <div class="modal-actions">
+        <button class="btn danger" id="btnApproveReject" type="button"></button>
+        <button class="btn" id="btnApproveOnce" type="button"></button>
+        <button class="btn primary" id="btnApproveTrust" type="button"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Client Pairing Modal -->
+  <div class="modal-backdrop hidden" id="pairModal">
+    <div class="modal">
+      <div class="card-head">
+        <div class="card-title" id="pairModalTitle">اقتران بجهاز</div>
+        <button class="btn sm" id="pairModalClose" type="button">✕</button>
+      </div>
+      <div class="card-sub ltr" id="pairModalHost"></div>
+      <div class="list-stack">
+        <label class="card-sub" for="pairCodeInput" id="pairCodeLabel">رمز الاقتران (10 أرقام)</label>
+        <input class="input ltr" id="pairCodeInput" maxlength="12" placeholder="482 915 7304" autocomplete="off">
+        <label class="card-sub" for="pairDeviceNameInput" id="pairNameLabel">اسم هذا الجهاز</label>
+        <input class="input" id="pairDeviceNameInput" maxlength="60">
+      </div>
+      <div id="pairResultBox" class="hidden"></div>
+      <div class="modal-actions">
+        <button class="btn" id="pairCancelBtn" type="button">إلغاء</button>
+        <button class="btn primary" id="pairSubmitBtn" type="button">اقتران</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- QR Modal (Android /install or Pairing) -->
+  <div class="modal-backdrop hidden" id="qrModal">
+    <div class="modal" style="max-width:360px;align-items:center;text-align:center">
+      <div class="card-title" id="qrModalTitle">QR</div>
+      <div class="qr-frame" style="width:200px;height:200px" id="qrModalSvg"></div>
+      <div class="card-sub ltr" id="qrModalCaption" style="word-break:break-all"></div>
+      <button class="btn primary" id="qrModalClose" type="button">إغلاق</button>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toastStack"></div>
+  <div class="toast-stack tailnet-notices" id="tailnetNotices" aria-live="polite"></div>
+
+  <script src="qr.js"></script>
+  <script src="i18n.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

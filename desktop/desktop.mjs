@@ -1,0 +1,991 @@
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { execFile, spawn } from 'node:child_process'
+import { promisify } from 'node:util'
+import { once } from 'node:events'
+import { isIPv4 } from 'node:net'
+import { createInterface } from 'node:readline'
+import { pipeline } from 'node:stream/promises'
+import { failure } from '../files.mjs'
+import { makeAuth, makePairingCode } from '../auth.mjs'
+import { protectPath } from '../audit.mjs'
+import { desktopPackets } from './session-host.mjs'
+import { DesktopResume } from './resume.mjs'
+
+const execute = promisify(execFile)
+
+export { makePairingCode }
+
+export const CLIPBOARD_TEXT_MAX_BYTES = 1024 * 1024 // 1 MB UTF-8
+export const CLIPBOARD_IMAGE_MAX_BYTES = 10 * 1024 * 1024 // 10 MB PNG
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+const MAX_HISTORY_ENTRIES = 100
+
+export function watchWindowsSignInPower({ binary, args = [], windows, audit }) {
+  if (!binary || typeof windows?.host !== 'string' || !isIPv4(windows.host)) return
+  const [first, second] = windows.host.split('.').map(Number)
+  if (first !== 100 || second < 64 || second > 127) return
+  const port = windows.port
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return
+
+  const helper = spawn(binary, [...args, 'rdp-power', windows.host, String(port)], {
+    windowsHide: true,
+    stdio: ['pipe', 'ignore', 'ignore'],
+  })
+  let stopping = false
+  let closed = false
+  let timer
+  helper.on('error', () => {})
+  helper.stdin.on('error', () => {})
+  helper.once('close', (code) => {
+    closed = true
+    clearTimeout(timer)
+    if (!stopping && code !== 0) audit?.log('system', 'warn', 'تعذّر تشغيل مراقبة الطاقة لاتصال ويندوز.')
+  })
+  return () => {
+    if (stopping || closed) return
+    stopping = true
+    helper.stdin.end()
+    timer = setTimeout(() => helper.kill(), 1200)
+    timer.unref()
+  }
+}
+
+const allowedButtons = new Set(['left-down', 'left-up', 'right-down', 'right-up'])
+const allowedKeys = new Set([
+  8, 9, 13, 16, 17, 18, 19, 20, 27, 32, 33, 34, 35, 36, 37, 38, 39, 40, 44, 45, 46,
+  91, 92, 93, 106, 107, 109, 110, 111,
+  186, 187, 188, 189, 190, 191, 192, 219, 220, 221, 222,
+  ...Array.from({ length: 10 }, (_, index) => 48 + index),
+  ...Array.from({ length: 26 }, (_, index) => 65 + index),
+  ...Array.from({ length: 10 }, (_, index) => 96 + index),
+  ...Array.from({ length: 24 }, (_, index) => 112 + index),
+])
+
+export function cleanEvents(events) {
+  if (!Array.isArray(events) || !events.length || events.length > 64) throw failure(400, 'إدخال التحكم غير صالح.')
+  return events.map((event) => {
+    if (!event || typeof event !== 'object') throw failure(400, 'إدخال التحكم غير صالح.')
+    const { op } = event
+    if (allowedButtons.has(op)) return { op }
+    if (op === 'move' && [event.x, event.y].every((value) => Number.isFinite(value) && value >= 0 && value <= 1)) {
+      return { op, x: event.x, y: event.y }
+    }
+    if (op === 'wheel' && Number.isInteger(event.delta) && Math.abs(event.delta) <= 12) {
+      if (event.deltaX === undefined) return { op, delta: event.delta }
+      if (Number.isInteger(event.deltaX) && Math.abs(event.deltaX) <= 12) {
+        return { op, delta: event.delta, deltaX: event.deltaX }
+      }
+    }
+    if (op === 'key' && allowedKeys.has(event.key) && Number.isInteger(event.mod) && event.mod >= 0 && event.mod <= 15) {
+      return { op, key: event.key, mod: event.mod }
+    }
+    if (op === 'text' && typeof event.text === 'string' && event.text.length > 0 && event.text.length <= 1000) {
+      return { op, text: event.text }
+    }
+    throw failure(400, 'إدخال التحكم غير صالح.')
+  })
+}
+
+export function makeDesktop({
+  binary,
+  state,
+  args = [],
+  auth: sharedAuth,
+  audit,
+  approvalTimeoutMs = 30_000,
+  hasExternalStopBar = () => false,
+  testMode = false,
+}) {
+  let active = null
+  const approvals = new Map() // id -> { id, deviceId, deviceName, platform, shortFingerprint, monitor, quality, createdAt, expiresAt, resolve }
+  let historyCache = null
+  let historyWrites = Promise.resolve()
+
+  const auth = sharedAuth ?? makeAuth({
+    state,
+    audit,
+    onDeviceInvalidated: (deviceId, reason) => terminateByDevice(deviceId, reason),
+  })
+
+  const historyFile = state ? path.join(state, 'session-history.json') : null
+
+  async function loadHistory() {
+    if (historyCache) return historyCache
+    if (!historyFile) {
+      historyCache = []
+      return historyCache
+    }
+    try {
+      const parsed = JSON.parse(await fs.readFile(historyFile, 'utf8'))
+      historyCache = Array.isArray(parsed) ? parsed.slice(0, MAX_HISTORY_ENTRIES) : []
+    } catch {
+      historyCache = []
+    }
+    return historyCache
+  }
+
+  async function persistHistory(list) {
+    if (!historyFile) return
+    try {
+      await fs.mkdir(path.dirname(historyFile), { recursive: true })
+      const temp = historyFile + '.' + randomUUID() + '.next'
+      await fs.writeFile(temp, JSON.stringify(list, null, 2), { flag: 'wx', mode: 0o600 })
+      try { await fs.rename(temp, historyFile) }
+      finally { await fs.unlink(temp).catch(() => {}) }
+      await protectPath(historyFile)
+    } catch {}
+  }
+
+  function recordSessionEnd(session, reason) {
+    if (!session || session.historyRecorded) return
+    session.historyRecorded = true
+    const endedAt = Date.now()
+    const entry = {
+      id: session.id,
+      deviceId: session.deviceId,
+      deviceName: session.deviceName,
+      platform: session.platform,
+      shortFingerprint: session.shortFingerprint,
+      trusted: session.trusted,
+      monitor: session.monitor,
+      viewOnly: session.viewOnly,
+      startedAt: session.startedAt,
+      endedAt,
+      durationMs: Math.max(0, endedAt - session.startedAt),
+      reason: String(reason || 'closed').slice(0, 64),
+    }
+    const append = (list) => {
+      list.unshift(entry)
+      if (list.length > MAX_HISTORY_ENTRIES) list.length = MAX_HISTORY_ENTRIES
+      const snapshot = list.slice()
+      historyWrites = historyWrites.then(() => persistHistory(snapshot))
+      return historyWrites
+    }
+    if (historyCache) void append(historyCache).catch(() => {})
+    else void loadHistory().then(append).catch(() => {})
+  }
+
+  async function available() {
+    return Boolean(binary && (await fs.stat(binary).catch(() => null))?.isFile())
+  }
+
+  function sessionSummary(session) {
+    if (!session) return null
+    return {
+      id: session.id,
+      deviceId: session.deviceId,
+      deviceName: session.deviceName,
+      platform: session.platform,
+      shortFingerprint: session.shortFingerprint,
+      trusted: session.trusted,
+      monitor: session.monitor,
+      quality: session.quality,
+      viewOnly: session.viewOnly,
+      ownerViewOnly: session.ownerViewOnly,
+      clipboardEnabled: session.clipboardEnabled,
+      privacyActive: session.privacyActive,
+      lockOnEnd: session.lockOnEnd,
+      startedAt: session.startedAt,
+    }
+  }
+
+  function listSessions() {
+    return {
+      sessions: active ? [sessionSummary(active)] : [],
+      approvals: [...approvals.values()].map(({ resolve, timer, ...pub }) => pub),
+      history: historyCache ? historyCache.slice(0, 50) : [],
+    }
+  }
+
+  async function getSessionHistory() {
+    const history = await loadHistory()
+    return {
+      active: active ? [sessionSummary(active)] : [],
+      history: history.slice(0, 50),
+    }
+  }
+
+  function isDeviceViewOnly(deviceId) {
+    return Boolean(deviceId && active && active.deviceId === deviceId && active.viewOnly === true)
+  }
+
+  function stopAudioForSession(session) {
+    if (!session?.audio) return
+    const { response, process: proc } = session.audio
+    session.audio = null
+    try { response?.destroy() } catch {}
+    try { proc?.stdin?.end() } catch {}
+    try { if (proc && proc.exitCode === null) proc.kill() } catch {}
+  }
+
+  function hasViewer(session) {
+    const response = session?.resume ? session.resume.response : session?.response
+    return Boolean(response && !response.destroyed && !session.ended)
+  }
+
+  function terminateSession(session, reason = 'ended') {
+    if (!session) return false
+    if (session.ended) return false
+    session.ended = true
+    session.resume?.stop()
+    stopAudioForSession(session)
+    try { session.response?.destroy() } catch {}
+    try { session.process?.stdin?.end() } catch {}
+    killHelper(session)
+    if (active === session) active = null
+    recordSessionEnd(session, reason)
+    audit?.log('session', reason === 'revoked' || reason === 'untrusted' ? 'warn' : 'info',
+      `انتهت جلسة التحكم في الشاشة (${session.deviceName})`, { sessionId: session.id, deviceId: session.deviceId, reason })
+    audit?.emit('session-ended', { id: session.id, deviceId: session.deviceId, reason })
+    return true
+  }
+
+  function killHelper(session) {
+    const helper = session.process
+    if (!helper || helper.exitCode !== null || helper.signalCode !== null || helper.killed) return
+    try {
+      helper.kill()
+      // An immediate kill skips the stream helper's finally block.
+      if (session.lockOnEnd) {
+        const lock = spawn(binary, [...args, 'lock'], { windowsHide: true, stdio: 'ignore' })
+        lock.on('error', () => {})
+      }
+    } catch {}
+  }
+
+  function terminateByDevice(deviceId, reason = 'revoked') {
+    for (const [id, pending] of approvals) {
+      if (pending.deviceId === deviceId) {
+        clearTimeout(pending.timer)
+        approvals.delete(id)
+        pending.resolve({ approved: false, reason })
+        audit?.emit('approval-resolved', { id, decision: 'reject', reason })
+      }
+    }
+    if (active && active.deviceId === deviceId) {
+      terminateSession(active, reason)
+    }
+  }
+
+  function endSession(sessionId) {
+    if (!active || (sessionId && active.id !== sessionId)) throw failure(404, 'مفيش جلسة تحكم نشطة بالرقم ده.')
+    terminateSession(active, 'admin-stopped')
+    return { ok: true }
+  }
+
+  function setViewOnly(sessionId, value) {
+    if (!active || (sessionId && active.id !== sessionId)) throw failure(404, 'مفيش جلسة تحكم نشطة.')
+    const session = active
+    const changed = session.viewOnly !== (value === true)
+    session.viewOnly = session.ownerViewOnly = value === true
+    if (changed) session.resume?.invalidate()
+    const summary = sessionSummary(session)
+    audit?.log('session', 'info', session.viewOnly ? 'تم تفعيل وضع العرض فقط للجلسة الحالية.' : 'تم السماح بالتحكم الكامل للجلسة الحالية.', {
+      sessionId: session.id, viewOnly: session.viewOnly,
+    })
+    audit?.emit('session-updated', summary)
+    return summary
+  }
+
+  function ensureFallbackIndicator() {
+    if (active && active.externalStopBar && active.process?.stdin?.writable) {
+      active.externalStopBar = false
+      try { active.process.stdin.write('{"control":"show-indicator"}\n') } catch {}
+    }
+  }
+
+  async function requestApproval(device, monitor, quality, response) {
+    if (approvals.size >= 4) throw failure(429, 'في طلبات موافقة كتيرة منتظرة.')
+    const id = randomUUID()
+    const createdAt = Date.now()
+    const expiresAt = createdAt + approvalTimeoutMs
+    const payload = {
+      id,
+      deviceId: device.id,
+      deviceName: device.deviceName,
+      platform: device.platform,
+      shortFingerprint: device.shortFingerprint || '',
+      monitor,
+      quality,
+      createdAt,
+      expiresAt,
+    }
+    audit?.log('security', 'info', `طلب تحكم من جهاز غير موثوق بانتظار موافقة المالك: ${device.deviceName}`, {
+      approvalId: id, deviceId: device.id,
+    })
+    return new Promise((resolve) => {
+      const cleanup = () => {
+        clearTimeout(timer)
+        response.off('close', onDisconnect)
+        approvals.delete(id)
+      }
+      const onDisconnect = () => {
+        cleanup()
+        audit?.emit('approval-resolved', { id, decision: 'reject', reason: 'client-disconnected' })
+        resolve({ approved: false, reason: 'client-disconnected' })
+      }
+      const timer = setTimeout(() => {
+        cleanup()
+        audit?.log('security', 'warn', `انتهت مهلة الموافقة (30 ثانية) وتم رفض التحكم للجهاز: ${device.deviceName}`, {
+          approvalId: id, deviceId: device.id,
+        })
+        audit?.emit('approval-resolved', { id, decision: 'reject', reason: 'timeout' })
+        resolve({ approved: false, reason: 'timeout' })
+      }, approvalTimeoutMs)
+      response.once('close', onDisconnect)
+      approvals.set(id, {
+        ...payload,
+        timer,
+        resolve: (result) => {
+          cleanup()
+          resolve(result)
+        },
+      })
+      audit?.emit('approval-requested', payload)
+    })
+  }
+
+  async function decideApproval(approvalId, decision, trust = false) {
+    const pending = approvals.get(approvalId)
+    if (!pending) throw failure(404, 'طلب الموافقة غير موجود أو انتهت مهلته.')
+    const approved = decision === 'approve'
+    if (approved && trust === true) {
+      await auth.setDeviceTrust(pending.deviceId, true).catch(() => {})
+    }
+    pending.resolve({ approved, trust: approved && trust === true, reason: approved ? 'owner-approved' : 'owner-rejected' })
+    audit?.log('security', approved ? 'info' : 'warn',
+      approved ? `وافق المالك على جلسة التحكم للجهاز: ${pending.deviceName}` : `رفض المالك جلسة التحكم للجهاز: ${pending.deviceName}`,
+      { approvalId, deviceId: pending.deviceId, trust: approved && trust === true })
+    audit?.emit('approval-resolved', { id: approvalId, decision: approved ? 'approve' : 'reject', trust: approved && trust === true })
+    return { ok: true, id: approvalId, decision: approved ? 'approve' : 'reject' }
+  }
+
+  async function pair(input, options) {
+    if (!await available()) throw failure(503, 'التحكم في الشاشة مش متفعّل على اللاب.')
+    return auth.pair(input, options)
+  }
+
+  async function authorize(value) {
+    if (!await available()) throw failure(503, 'التحكم في الشاشة مش متفعّل على اللاب.')
+    const result = await auth.verifyLegacyDesktopKey(value)
+    return result.device
+  }
+
+  async function screens() {
+    if (!await available()) throw failure(503, 'التحكم في الشاشة مش متفعّل على اللاب.')
+    try {
+      const result = await execute(binary, [...args, 'screens'], { windowsHide: true, timeout: 6000, maxBuffer: 65536 })
+      return JSON.parse(result.stdout)
+    } catch {
+      throw failure(409, 'ويندوز محتاج يفتح جلسة سطح المكتب الأول.')
+    }
+  }
+
+  async function requireLiveDevice(device) {
+    if (!device?.id) throw failure(403, 'الجهاز غير مقترن.')
+    const live = await auth.getDeviceById(device.id)
+    if (!live) throw failure(403, 'تم إلغاء اقتران الجهاز.')
+    return live
+  }
+
+  async function enforceClipboardPolicy(device, { write = false } = {}) {
+    if (!await available()) throw failure(503, 'التحكم في الشاشة مش متفعّل على اللاب.')
+    const live = await requireLiveDevice(device)
+    if (live.trusted !== true) {
+      throw failure(403, 'مزامنة الحافظة متوقفة للأجهزة غير الموثوقة.')
+    }
+    // Review 2026-11-29 (Claude): clipboard only inside this device's own
+    // live session, so the laptop clipboard is never read or written while no
+    // session (and no stop bar) is visible on the laptop.
+    if (!hasViewer(active) || active.deviceId !== live.id) {
+      throw failure(409, 'جلسة التحكم غير نشطة.')
+    }
+    if (!active.clipboardEnabled) throw failure(403, 'مزامنة الحافظة متوقفة في الجلسة الحالية.')
+    if (write && active.viewOnly) throw failure(403, 'الجلسة في وضع العرض فقط.')
+    return live
+  }
+
+  async function clipboardGet(device, { since = 0 } = {}) {
+    await enforceClipboardPolicy(device, { write: false })
+    const sinceNum = Number.isInteger(since) && since > 0 ? since : 0
+    const cmdArgs = [...args, 'clipboard-get']
+    if (sinceNum > 0) cmdArgs.push(String(sinceNum))
+    let parsed
+    try {
+      const result = await execute(binary, cmdArgs, {
+        windowsHide: true,
+        timeout: 8000,
+        maxBuffer: 20 * 1024 * 1024,
+      })
+      parsed = JSON.parse(result.stdout)
+    } catch {
+      throw failure(409, 'تعذّر قراءة حافظة ويندوز الآن.')
+    }
+    if (parsed.unchanged) return { seq: parsed.seq ?? sinceNum, unchanged: true }
+    if (parsed.kind === 'too-large') {
+      throw failure(413, 'محتوى حافظة اللابتوب أكبر من الحد المسموح.')
+    }
+    if (parsed.kind === 'image') {
+      const b64 = typeof parsed.imageBase64 === 'string' ? parsed.imageBase64 : ''
+      const byteLen = Buffer.from(b64, 'base64').length
+      if (byteLen > CLIPBOARD_IMAGE_MAX_BYTES) {
+        throw failure(413, 'صورة الحافظة أكبر من الحد المسموح (١٠ ميجابايت).')
+      }
+      return {
+        seq: parsed.seq ?? 0,
+        kind: 'image',
+        mime: 'image/png',
+        imageBase64: b64,
+        bytes: byteLen,
+      }
+    }
+    const text = typeof parsed.text === 'string' ? parsed.text : ''
+    const utf8Bytes = Buffer.byteLength(text, 'utf8')
+    if (utf8Bytes > CLIPBOARD_TEXT_MAX_BYTES) {
+      throw failure(413, 'نص الحافظة أكبر من الحد المسموح (١ ميجابايت).')
+    }
+    return {
+      seq: parsed.seq ?? 0,
+      kind: text.length > 0 ? 'text' : (parsed.kind || 'empty'),
+      text,
+      bytes: utf8Bytes,
+    }
+  }
+
+  async function clipboardSet(device, payload) {
+    await enforceClipboardPolicy(device, { write: true })
+    const input = typeof payload === 'string' ? { kind: 'text', text: payload } : (payload && typeof payload === 'object' ? payload : null)
+    if (!input) throw failure(400, 'بيانات الحافظة غير صالحة.')
+
+    const kind = input.kind === 'image' ? 'image' : 'text'
+    if (kind === 'image') {
+      if (typeof input.imageBase64 !== 'string' || !input.imageBase64.length) {
+        throw failure(400, 'بيانات صورة الحافظة غير صالحة.')
+      }
+      const maxBase64Len = Math.ceil(CLIPBOARD_IMAGE_MAX_BYTES * 4 / 3) + 64
+      if (input.imageBase64.length > maxBase64Len) {
+        throw failure(413, 'صورة الحافظة أكبر من الحد المسموح (١٠ ميجابايت).')
+      }
+      const raw = Buffer.from(input.imageBase64, 'base64')
+      if (raw.length === 0) throw failure(400, 'صورة الحافظة فارغة.')
+      if (raw.length > CLIPBOARD_IMAGE_MAX_BYTES) {
+        throw failure(413, 'صورة الحافظة أكبر من الحد المسموح (١٠ ميجابايت).')
+      }
+      if (raw.length < PNG_SIGNATURE.length || !raw.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) {
+        throw failure(400, 'صورة الحافظة لازم تكون بصيغة PNG.')
+      }
+      return spawnClipboardWrite('clipboard-set-image', raw, 'image')
+    }
+
+    const text = input.text ?? ''
+    if (typeof text !== 'string') throw failure(400, 'نص الحافظة غير صالح.')
+    const raw = Buffer.from(text, 'utf8')
+    if (raw.length > CLIPBOARD_TEXT_MAX_BYTES) {
+      throw failure(413, 'نص الحافظة أكبر من الحد المسموح (١ ميجابايت).')
+    }
+    return spawnClipboardWrite('clipboard-set', raw, 'text')
+  }
+
+  function spawnClipboardWrite(subcommand, buffer, kind) {
+    return new Promise((resolve, reject) => {
+      const child = spawn(binary, [...args, subcommand], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] })
+      const chunks = []
+      child.stdout.on('data', (chunk) => { if (chunks.length < 16) chunks.push(chunk) })
+      const timer = setTimeout(() => { child.kill(); reject(failure(504, 'تعذّر تحديث الحافظة.')) }, 8000)
+      child.once('error', () => { clearTimeout(timer); reject(failure(409, 'تعذّر تحديث الحافظة.')) })
+      child.stdin.on('error', () => {})
+      child.once('close', (code) => {
+        clearTimeout(timer)
+        if (code === 0) {
+          let out = { ok: true, kind, bytes: buffer.length }
+          try {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+            if (parsed && typeof parsed === 'object') out = { ...out, ...parsed, ok: true }
+          } catch {}
+          resolve(out)
+        } else if (code === 4) {
+          reject(failure(413, 'محتوى الحافظة يتجاوز الحد المسموح.'))
+        } else {
+          reject(failure(409, 'تعذّر تحديث حافظة ويندوز الآن.'))
+        }
+      })
+      child.stdin.end(buffer)
+    })
+  }
+
+  async function screenshot(device, monitor = 0) {
+    if (!await available()) throw failure(503, 'التحكم في الشاشة مش متفعّل على اللاب.')
+    const live = await requireLiveDevice(device)
+    // Review 2026-11-29 (Claude): a screenshot is screen access, so it needs
+    // the same approved, visible session as the stream.
+    if (!hasViewer(active) || active.deviceId !== live.id) {
+      throw failure(409, 'جلسة التحكم غير نشطة.')
+    }
+    if (!Number.isInteger(monitor) || monitor < -1 || monitor > 15) {
+      throw failure(400, 'اختيار الشاشة غير صالح.')
+    }
+    return new Promise((resolve, reject) => {
+      const child = spawn(binary, [...args, 'screenshot', String(monitor)], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
+      const chunks = []
+      let total = 0
+      const maxPng = 24 * 1024 * 1024
+      const timer = setTimeout(() => { child.kill(); reject(failure(504, 'انتهت مهلة التقاط الشاشة.')) }, 8000)
+      child.stdout.on('data', (chunk) => {
+        total += chunk.length
+        if (total > maxPng) { child.kill(); return }
+        chunks.push(chunk)
+      })
+      child.once('error', () => { clearTimeout(timer); reject(failure(409, 'تعذّر التقاط لقطة الشاشة.')) })
+      child.once('close', (code) => {
+        clearTimeout(timer)
+        if (code !== 0) return reject(failure(409, 'تعذّر التقاط لقطة الشاشة الآن.'))
+        const buf = Buffer.concat(chunks)
+        if (buf.length < PNG_SIGNATURE.length || !buf.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) {
+          return reject(failure(409, 'صورة الشاشة غير صالحة.'))
+        }
+        resolve(buf)
+      })
+    })
+  }
+
+  // Phone microphone -> laptop microphone (VB-CABLE). Trusted device, its own live control
+  // session, not view-only. The body is raw PCM 16 kHz mono s16le for as long as it streams.
+  let micSession = null
+  async function micStream(request, response, device, sessionId, { nextNonce = '' } = {}) {
+    if (!await available()) throw failure(503, 'التحكم في الشاشة مش متفعّل على اللاب.')
+    const live = await requireLiveDevice(device)
+    if (live.trusted !== true) throw failure(403, 'ميكروفون الموبايل للأجهزة الموثوقة بس.')
+    if (!hasViewer(active) || active.id !== sessionId || active.deviceId !== live.id) throw failure(409, 'جلسة التحكم غير نشطة.')
+    if (active.viewOnly) throw failure(403, 'الجلسة في وضع العرض فقط.')
+    if (micSession) { try { micSession.stdin.end() } catch {} }
+    const helper = spawn(binary, [...args, 'mic'], { windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'] })
+    micSession = helper
+    let reason = ''
+    helper.stderr.on('data', (chunk) => { reason += chunk })
+    helper.stdin.on('error', () => {})
+    const session = active
+    audit?.log('security', 'info', 'بدأ ميكروفون الموبايل على اللاب.', { sessionId: session.id, deviceId: live.id })
+    const stop = () => { try { helper.stdin.end() } catch {} }
+    const viewer = session.resume?.response
+    const watch = setInterval(() => {
+      if (active !== session || !hasViewer(session) || session.viewOnly || (session.resume && viewer !== session.resume.response)) {
+        stop()
+        request.destroy()
+      }
+    }, 250)
+    viewer?.once('close', stop)
+    try {
+      await pipeline(request, helper.stdin).catch(() => {})
+      const code = helper.exitCode ?? await new Promise((resolve) => {
+        const timer = setTimeout(() => { try { helper.kill() } catch {}; resolve(-1) }, 4000)
+        helper.once('exit', (value) => { clearTimeout(timer); resolve(value) })
+      })
+      if (code === 5 || reason.includes('virtual-cable-missing')) throw failure(503, 'الميكروفون الافتراضي (VB-CABLE) مش متركّب على اللاب.')
+      if (!response.headersSent) {
+        response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store',
+          ...(nextNonce ? { 'X-Auth-Next-Nonce': nextNonce } : {}) })
+        response.end('{"ok":true}')
+      }
+    } finally {
+      clearInterval(watch)
+      if (micSession === helper) micSession = null
+      audit?.log('security', 'info', 'وقف ميكروفون الموبايل على اللاب.', { sessionId: session.id, deviceId: live.id })
+    }
+  }
+
+  async function audioStream(response, device, sessionId, { nextNonce = '' } = {}) {
+    if (!await available()) throw failure(503, 'التحكم في الشاشة مش متفعّل على اللاب.')
+    const live = await requireLiveDevice(device)
+    if (!hasViewer(active) || active.id !== sessionId || active.deviceId !== live.id) {
+      throw failure(409, 'جلسة التحكم غير نشطة.')
+    }
+    stopAudioForSession(active)
+    const session = active
+    const helper = spawn(binary, [...args, 'audio'], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] })
+    helper.stdin.on('error', () => {})
+    session.audio = { response, process: helper }
+
+    const cleanup = () => {
+      if (session.audio?.process === helper) session.audio = null
+      try { helper.stdin.end() } catch {}
+      try { if (helper.exitCode === null) helper.kill() } catch {}
+    }
+    response.once('close', cleanup)
+    const starting = setTimeout(() => helper.kill(), 6000)
+    try {
+      const chunks = helper.stdout[Symbol.asyncIterator]()
+      const first = await chunks.next()
+      clearTimeout(starting)
+      if (first.done || !first.value || first.value.length < 8) {
+        throw failure(409, 'تعذّر بدء بث الصوت من اللابتوب.')
+      }
+      const headers = {
+        'Content-Type': 'application/octet-stream',
+        'Cache-Control': 'no-store',
+        'X-Desktop-Audio': 'pcm16',
+      }
+      if (nextNonce) headers['X-Auth-Next-Nonce'] = nextNonce
+      response.writeHead(200, headers)
+      await pipeline((async function* () {
+        yield first.value
+        for await (const chunk of chunks) yield chunk
+      })(), response)
+    } finally {
+      clearTimeout(starting)
+      response.off('close', cleanup)
+      cleanup()
+    }
+  }
+
+  async function stream(response, device, monitor, quality, localCursor = false, {
+    viewOnly = false,
+    nextNonce = '',
+    protoV2 = false,
+    clipboard = true,
+    signed = true,
+    resumable = false,
+  } = {}) {
+    resumable = resumable && protoV2 && signed && Boolean(device.publicKey)
+    if (!await available()) throw failure(503, 'التحكم في الشاشة مش متفعّل على اللاب.')
+    if (!Number.isInteger(monitor) || monitor < -1 || monitor > 15 || !Number.isInteger(quality) || quality < 0 || quality > 3) {
+      throw failure(400, 'اختيار الشاشة أو الجودة غير صالح.')
+    }
+    if (active) throw failure(409, 'في جلسة تحكم مفتوحة بالفعل.')
+
+    let liveDevice = await auth.getDeviceById(device.id)
+    if (!liveDevice) throw failure(403, 'تم إلغاء اقتران الجهاز.')
+
+    let effectiveTrusted = liveDevice.trusted === true
+    if (!effectiveTrusted) {
+      const approval = await requestApproval(liveDevice, monitor, quality, response)
+      if (!approval.approved) {
+        throw failure(403, approval.reason === 'timeout'
+          ? 'انتهت مهلة موافقة المالك (30 ثانية) وتم رفض الجلسة.'
+          : 'المالك رفض طلب التحكم في الشاشة.')
+      }
+      liveDevice = await auth.getDeviceById(device.id)
+      if (!liveDevice) throw failure(403, 'تم إلغاء اقتران الجهاز.')
+      effectiveTrusted = liveDevice.trusted === true
+    }
+
+    if (active) throw failure(409, 'في جلسة تحكم مفتوحة بالفعل.')
+    if (response.destroyed) return
+    const useExternalStopBar = hasExternalStopBar()
+    const helper = spawn(binary, [...args, 'stream', String(monitor), String(quality)], {
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        PRIVATE_SERVER_LOCAL_CURSOR: localCursor ? '1' : '0',
+        PRIVATE_SERVER_EXTERNAL_STOPBAR: useExternalStopBar ? '1' : '0',
+        PRIVATE_SERVER_PROTO_V2: protoV2 ? '1' : '0',
+      },
+    })
+    const sessionId = randomUUID()
+    const session = {
+      id: sessionId,
+      process: helper,
+      response,
+      deviceId: liveDevice.id,
+      deviceName: liveDevice.deviceName,
+      platform: liveDevice.platform,
+      shortFingerprint: liveDevice.shortFingerprint || '',
+      trusted: effectiveTrusted,
+      monitor,
+      quality,
+      fps: 0,
+      viewOnly: viewOnly === true,
+      ownerViewOnly: false,
+      clipboardEnabled: effectiveTrusted && clipboard !== false,
+      privacyActive: false,
+      lockOnEnd: false,
+      audio: null,
+      externalStopBar: useExternalStopBar,
+      startedAt: Date.now(),
+      count: 0,
+      since: Date.now(),
+      ended: false,
+      historyRecorded: false,
+    }
+    active = session
+    let endReason = 'closed'
+    const sessionOutput = resumable ? desktopPackets(helper.stdout) : helper.stdout
+    const helperStatus = createInterface({ input: helper.stderr, crlfDelay: Infinity })
+    helper.stdin.on('error', () => {})
+    helperStatus.on('line', (line) => {
+      if (active !== session || (line !== 'PS_PRIVACY_ON' && line !== 'PS_PRIVACY_OFF')) return
+      session.privacyActive = line === 'PS_PRIVACY_ON'
+      audit?.emit('session-updated', sessionSummary(session))
+    })
+    const exited = once(helper, 'close').catch(() => [-1])
+    const starting = setTimeout(() => helper.kill(), 9000)
+    const close = () => {
+      if (active === session) active = null
+      stopAudioForSession(session)
+      helper.stdin.end()
+      const grace = setTimeout(() => killHelper(session), 1200)
+      exited.finally(() => clearTimeout(grace))
+    }
+    response.once('close', close)
+    const revoked = setInterval(async () => {
+      try {
+        const current = await auth.getDeviceById(liveDevice.id)
+        if (!current || (session.resume ? !session.resume.matches(current) : session.trusted && !current.trusted)) {
+          terminateSession(session, 'device-changed')
+        }
+      } catch { terminateSession(session, 'device-changed') }
+    }, 2000)
+    try {
+      const chunks = sessionOutput[Symbol.asyncIterator]()
+      const next = await chunks.next()
+      clearTimeout(starting)
+      if (next.done) throw failure(409, 'ويندوز محتاج يفتح سطح المكتب قبل البث.')
+      if (resumable) {
+        if (response.destroyed || active !== session) return
+        session.resume = new DesktopResume({
+          device: liveDevice,
+          pause: () => {
+            stopAudioForSession(session)
+            if (helper.stdin.writable) helper.stdin.write('{"control":"release-input"}\n{"control":"privacy","enabled":false}\n')
+            audit?.emit('session-updated', sessionSummary(session))
+          },
+          expire: () => terminateSession(session, 'resume-expired'),
+        })
+        response.off('close', close)
+        session.resume.attach(response, streamHeaders(session, nextNonce))
+      } else response.writeHead(200, streamHeaders(session, nextNonce))
+      console.log('Desktop session started')
+      audit?.log('session', 'info', `بدأت جلسة تحكم في الشاشة (${liveDevice.deviceName})`, {
+        sessionId: session.id, deviceId: liveDevice.id, monitor, quality, viewOnly: session.viewOnly, trusted: session.trusted,
+      })
+      audit?.emit('session-started', sessionSummary(session))
+      const packets = (async function* () {
+        yield next.value
+        try {
+          for (let packet = await chunks.next(); !packet.done; packet = await chunks.next()) yield packet.value
+          const [code] = await exited
+          if (code === 6) {
+            endReason = 'local-stopped'
+            recordSessionEnd(session, endReason)
+          }
+        } finally {
+          await chunks.return?.()
+        }
+      })()
+      if (session.resume) {
+        for await (const packet of packets) session.resume.write(packet)
+      } else await pipeline(packets, response)
+    } finally {
+      clearTimeout(starting)
+      clearInterval(revoked)
+      helperStatus.close()
+      session.resume?.stop()
+      response.off('close', close)
+      const wasEnded = session.ended
+      session.ended = true
+      close()
+      recordSessionEnd(session, wasEnded ? 'terminated' : endReason)
+      if (!wasEnded) {
+        audit?.log('session', 'info', `انتهت جلسة التحكم في الشاشة (${liveDevice.deviceName})`, {
+          sessionId: session.id, deviceId: liveDevice.id, reason: endReason,
+        })
+        audit?.emit('session-ended', { id: session.id, deviceId: liveDevice.id, reason: endReason })
+      }
+      console.log('Desktop session ended')
+    }
+  }
+
+  function streamHeaders(session, nextNonce) {
+    return {
+      'Content-Type': 'application/octet-stream',
+      'Cache-Control': 'no-store',
+      'X-Desktop-Session': session.id,
+      'X-Desktop-Trusted': session.trusted ? '1' : '0',
+      'X-Desktop-Clipboard': session.clipboardEnabled ? '1' : '0',
+      'X-Desktop-View-Only': session.viewOnly ? '1' : '0',
+      ...(nextNonce ? { 'X-Auth-Next-Nonce': nextNonce } : {}),
+    }
+  }
+
+  async function resumeStream(response, device, id, token, nextNonce) {
+    const live = await requireLiveDevice(device)
+    const session = active
+    if (response.destroyed) return
+    if (session?.id !== id || !session.resume) throw failure(410, 'Desktop session cannot be resumed.')
+    session.resume.resume(response, streamHeaders(session, nextNonce), live, token)
+    audit?.log('session', 'info', 'اتكمل اتصال جلسة التحكم.', { sessionId: id, deviceId: live.id })
+    audit?.emit('session-updated', sessionSummary(session))
+  }
+
+  function pingStream(device, id, lease) {
+    if (active?.id !== id || !active.resume) throw failure(410, 'Desktop connection expired.')
+    active.resume.ping(device, lease)
+  }
+
+  async function endClientStream(device, id) {
+    const live = await requireLiveDevice(device)
+    if (active?.id === id && active.resume?.matches(live)) terminateSession(active, 'client-stopped')
+  }
+
+  function input(device, message, { signed = true } = {}) {
+    if (!hasViewer(active) || active.id !== message.session || active.deviceId !== device.id) {
+      throw failure(409, 'جلسة التحكم انتهت.')
+    }
+    if (active.viewOnly) {
+      throw failure(403, 'الجلسة في وضع العرض فقط.')
+    }
+    if (active.resume && !signed) throw failure(403, 'Device signature required.')
+    if (!active.process.stdin.writable) return { ok: true }
+    const events = cleanEvents(message.events)
+    if (Date.now() - active.since > 1000) { active.since = Date.now(); active.count = 0 }
+    active.count += events.length
+    if (active.count > 200 || active.process.stdin.writableLength > 72000) throw failure(429, 'طلبات التحكم متلاحقة.')
+    const packet = JSON.stringify(events)
+    if (packet.length > 14000) throw failure(400, 'دفعة التحكم كبيرة.')
+    active.process.stdin.write(packet + '\n')
+    return { ok: true }
+  }
+
+  async function control(device, message) {
+    if (!message || typeof message !== 'object') throw failure(400, 'أمر الجلسة غير صالح.')
+    const live = await requireLiveDevice(device)
+    if (!hasViewer(active) || active.id !== message.session || active.deviceId !== live.id) {
+      throw failure(409, 'جلسة التحكم انتهت.')
+    }
+    const op = message.op
+    const sendHelper = (obj) => {
+      if (active.process?.stdin?.writable) {
+        active.process.stdin.write(JSON.stringify(obj) + '\n')
+      }
+    }
+
+    if (op === 'clipboard') {
+      const enabled = message.enabled === true
+      if (enabled && live.trusted !== true) {
+        throw failure(403, 'مزامنة الحافظة متاحة للأجهزة الموثوقة بس.')
+      }
+      active.clipboardEnabled = enabled
+      const summary = sessionSummary(active)
+      audit?.emit('session-updated', summary)
+      return { ok: true, clipboardEnabled: active.clipboardEnabled }
+    }
+
+    if (op === 'viewOnly') {
+      if (active.ownerViewOnly && message.enabled !== true) throw failure(403, 'المالك فعّل وضع العرض فقط.')
+      const changed = active.viewOnly !== (message.enabled === true)
+      active.viewOnly = message.enabled === true
+      if (changed) active.resume?.invalidate()
+      const summary = sessionSummary(active)
+      audit?.emit('session-updated', summary)
+      return { ok: true, viewOnly: active.viewOnly }
+    }
+
+    if (op === 'monitor') {
+      const mon = Number(message.monitor)
+      if (!Number.isInteger(mon) || mon < -1 || mon > 15) throw failure(400, 'رقم الشاشة غير صالح.')
+      active.monitor = mon
+      sendHelper({ control: 'monitor', monitor: mon })
+      audit?.emit('session-updated', sessionSummary(active))
+      return { ok: true, monitor: mon }
+    }
+
+    if (op === 'quality') {
+      const q = Number(message.quality)
+      const fps = message.fps === undefined ? 0 : Number(message.fps)
+      if (!Number.isInteger(q) || q < 0 || q > 3) throw failure(400, 'الجودة غير صالحة.')
+      if (!Number.isInteger(fps) || (fps !== 0 && (fps < 4 || fps > 30))) throw failure(400, 'معدل الإطارات غير صالح.')
+      active.quality = q
+      active.fps = fps
+      sendHelper({ control: 'quality', quality: q, fps })
+      audit?.emit('session-updated', sessionSummary(active))
+      return { ok: true, quality: q, fps }
+    }
+
+    if (op === 'privacy') {
+      if (live.trusted !== true) throw failure(403, 'وضع الخصوصية متاح للأجهزة الموثوقة بس.')
+      if (active.viewOnly) throw failure(403, 'الجلسة في وضع العرض فقط.')
+      const enabled = message.enabled === true
+      sendHelper({ control: 'privacy', enabled })
+      audit?.log('session', 'info', enabled ? 'تم طلب إخفاء شاشة اللابتوب (وضع الخصوصية).' : 'تم طلب إيقاف وضع الخصوصية.', {
+        sessionId: active.id, deviceId: live.id,
+      })
+      return { ok: true, privacyActive: active.privacyActive }
+    }
+
+    if (op === 'lockOnEnd') {
+      if (live.trusted !== true) throw failure(403, 'قفل اللابتوب متاح للأجهزة الموثوقة بس.')
+      if (active.viewOnly) throw failure(403, 'الجلسة في وضع العرض فقط.')
+      const enabled = message.enabled === true
+      active.lockOnEnd = enabled
+      sendHelper({ control: 'lock-on-end', enabled })
+      audit?.emit('session-updated', sessionSummary(active))
+      return { ok: true, lockOnEnd: active.lockOnEnd }
+    }
+
+    if (op === 'lockNow') {
+      if (live.trusted !== true) throw failure(403, 'قفل اللابتوب متاح للأجهزة الموثوقة بس.')
+      if (active.viewOnly) throw failure(403, 'الجلسة في وضع العرض فقط.')
+      sendHelper({ control: 'lock-now' })
+      audit?.log('session', 'info', `تم قفل شاشة اللابتوب عن بُعد (${live.deviceName})`, { sessionId: active.id, deviceId: live.id })
+      return { ok: true }
+    }
+
+    if (op === 'chat') {
+      const text = typeof message.text === 'string' ? message.text.trim() : ''
+      if (!text || text.length > 500) throw failure(400, 'نص الرسالة غير صالح.')
+      sendHelper({ control: 'chat', text })
+      return { ok: true }
+    }
+
+    if (op === 'restart') {
+      if (live.trusted !== true) throw failure(403, 'إعادة التشغيل متاحة للأجهزة الموثوقة بس.')
+      if (active.viewOnly) throw failure(403, 'الجلسة في وضع العرض فقط.')
+      if (message.confirm !== true) throw failure(400, 'لازم تأكيد إعادة تشغيل اللابتوب.')
+      audit?.log('security', 'warn', `طلب إعادة تشغيل اللابتوب عن بُعد (${live.deviceName})`, {
+        sessionId: active.id, deviceId: live.id,
+      })
+      if (testMode) {
+        return { ok: true, simulated: true, delaySeconds: 5 }
+      }
+      const shutdownExe = path.join(process.env.WINDIR ?? 'C:\\Windows', 'System32', 'shutdown.exe')
+      await execute(shutdownExe, ['/r', '/t', '5', '/c', 'Private Server remote restart'], { windowsHide: true, timeout: 4000 })
+      return { ok: true, delaySeconds: 5 }
+    }
+
+    throw failure(400, 'أمر التحكم غير معروف.')
+  }
+
+  // A mic session that was killed mid-way leaves VB-CABLE as the default microphone: put the
+  // laptop microphone back at start.
+  if (process.platform === 'win32' && binary && !testMode) {
+    try { spawn(binary, [...args, 'mic-restore'], { windowsHide: true, stdio: 'ignore' }).on('error', () => {}) } catch {}
+  }
+
+  return {
+    available,
+    authorize,
+    pair,
+    screens,
+    stream,
+    resumeStream,
+    pingStream,
+    endClientStream,
+    audioStream,
+    micStream,
+    screenshot,
+    input,
+    control,
+    clipboardGet,
+    clipboardSet,
+    listSessions,
+    getSessionHistory,
+    isDeviceViewOnly,
+    endSession,
+    setViewOnly,
+    decideApproval,
+    terminateByDevice,
+    ensureFallbackIndicator,
+  }
+}

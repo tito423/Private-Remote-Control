@@ -1,0 +1,24 @@
+<resources>
+    <style name="PrivateTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:statusBarColor">#101612</item>
+        <item name="android:navigationBarColor">#141B16</item>
+        <item name="android:windowBackground">#101612</item>
+        <item name="android:colorAccent">#D8F99A</item>
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+    <style name="PrivateDialogLight" parent="android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:textColorPrimary">#141E16</item>
+        <item name="android:textColorSecondary">#58685C</item>
+        <item name="android:colorControlNormal">#58685C</item>
+        <item name="android:colorAccent">#3A6E16</item>
+    </style>
+    <style name="PrivateDialogDark" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:textColorPrimary">#F4F9EE</item>
+        <item name="android:textColorSecondary">#A9BCAD</item>
+        <item name="android:colorControlNormal">#A9BCAD</item>
+        <item name="android:colorAccent">#D8F99A</item>
+    </style>
+</resources>
