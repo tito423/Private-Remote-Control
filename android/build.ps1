@@ -51,8 +51,8 @@ $unsigned = Join-Path $env:GRADLE_USER_HOME 'private-server-universal-build\outp
 $aligned = Join-Path $CacheRoot 'android-aligned.apk'
 $signed = Join-Path $CacheRoot 'android-signed.apk'
 if ($RdpArchive) {
-    # Copy the FreeRDP native libraries into the APK, stored (not compressed) so Android
-    # can map them directly; zipalign -p then page-aligns them.
+    # Copy the FreeRDP native libraries into the APK, compressed: the manifest keeps
+    # extractNativeLibs=true, so Android unpacks them at install (about 70 MB instead of 165 MB).
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
     $withRdp = Join-Path $CacheRoot 'android-rdp-unsigned.apk'
     Copy-Item -LiteralPath $unsigned -Destination $withRdp -Force
@@ -67,7 +67,7 @@ if ($RdpArchive) {
                     if ($entry.FullName -notmatch '^lib/[\w-]+/([\w.-]+\.so)$' -or $Matches[1] -eq 'libsqlcipher.so') { continue }
                     $existing = $target.GetEntry($entry.FullName)
                     if ($existing) { $existing.Delete() }
-                    $copy = $target.CreateEntry($entry.FullName, [IO.Compression.CompressionLevel]::NoCompression)
+                    $copy = $target.CreateEntry($entry.FullName, [IO.Compression.CompressionLevel]::Optimal)
                     $in = $entry.Open(); $out = $copy.Open()
                     try { $in.CopyTo($out) } finally { $out.Dispose(); $in.Dispose() }
                 }
