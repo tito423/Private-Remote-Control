@@ -6,11 +6,15 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+
+[assembly: AssemblyTitle("Private Remote Control - Desktop")]
+[assembly: AssemblyProduct("Private Remote Control")]
 
 internal static class DesktopHost
 {

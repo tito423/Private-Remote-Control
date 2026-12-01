@@ -45,6 +45,7 @@ Copy-Item -LiteralPath $WindowsOutput -Destination (Join-Path $staging 'windows'
 foreach ($name in 'Setup.ps1', 'Setup.cmd', 'Uninstall.ps1', 'Uninstall.cmd', 'Install-Node.ps1', 'README.txt') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $staging
 }
+& (Join-Path $PSScriptRoot 'host\build-launchers.ps1') -OutputDirectory $staging
 $lines = Get-ChildItem -LiteralPath $staging -Recurse -File | Where-Object { $_.Extension -in '.exe', '.dll' } |
     Sort-Object FullName | ForEach-Object {
         (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' +

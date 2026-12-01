@@ -1469,13 +1469,13 @@ public final class MainActivity extends LocalizedActivity {
 
     private void addLaptop() {
         LinearLayout form = column(); pad(form, 16, 8);
-        EditText name = field("", getString(R.string.laptop_name));
-        EditText endpoint = field("", getString(R.string.computer_address));
+        EditText name = field("", "");
+        EditText endpoint = field("", "https://device.tailnet.ts.net:10000");
         endpoint.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         endpoint.setTextDirection(View.TEXT_DIRECTION_LTR);
-        full(form, name, 48);
-        space(form, 8);
-        full(form, endpoint, 48);
+        labelled(form, getString(R.string.laptop_name), name);
+        space(form, 12);
+        labelled(form, getString(R.string.computer_address), endpoint);
         AlertDialog add = dialogBuilder().setTitle(R.string.laptop_add).setView(form)
             .setNegativeButton(R.string.cancel, null).setPositiveButton(R.string.pair, null).create();
         dialog(add);
@@ -1513,6 +1513,16 @@ public final class MainActivity extends LocalizedActivity {
         input.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
         pad(input,12,8); input.setBackground(shape(this,RAISED,11,LINE));
         return input;
+    }
+
+    /** A field whose name stays visible above it while the user types (a hint disappears). */
+    private void labelled(LinearLayout group, String label, EditText input) {
+        TextView caption = text(label, 13, MUTED, true);
+        input.setId(View.generateViewId());
+        caption.setLabelFor(input.getId());
+        full(group, caption, -2);
+        space(group, 4);
+        full(group, input, 48);
     }
 
     private void prompt(String title,String initial,String hint,String accept,Use<String> answer) {

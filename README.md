@@ -21,7 +21,7 @@ Both apps offer dark, light and ten colour themes (Classic paper, Night, Sepia, 
    tailscale serve --bg --https=10000 http://127.0.0.1:4872
    ```
 
-3. Verify the installer ZIP against the release SHA-256. Extract it, then run Setup.cmd in your Windows session. Approve the Windows administrator prompt for the lock-screen service and the limited before-sign-in task. The setup dialog shows the HTTPS address and the first pairing code. Run Setup again to update the service and preserve pairing.
+3. Verify the installer ZIP against the release SHA-256. Extract it, then run `Private Remote Control Setup.exe` (or `Setup.cmd`) in your Windows session. Approve the Windows administrator prompt for the lock-screen service and the limited before-sign-in task. The setup dialog shows the HTTPS address and the first pairing code. Run Setup again to update the service and preserve pairing.
 4. In the Windows companion, open the storage page and share the folders you choose. File sharing starts with an empty list. Enable writes only on folders that need them.
 
 For a source checkout, run `desktop/build.ps1` and `scripts/setup.ps1` in PowerShell, then run `npm start` in the repository root. For the Windows companion, build with `windows-app/build-portable.ps1` using the .NET 10 SDK and run its executable with `--project-dir` pointing to the checkout. The portable build also needs the .NET 10 Desktop Runtime. The ZIP installer includes its own .NET runtime.

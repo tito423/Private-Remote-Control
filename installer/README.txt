@@ -6,10 +6,10 @@ Allow only your devices to reach the private Serve route. Keep Funnel off.
 From Administrator PowerShell, prepare the private route:
     tailscale serve --bg --https=10000 http://127.0.0.1:4872
 
-Run Setup.cmd in your normal Windows session. Setup verifies and installs Node.js LTS
+Run "Private Remote Control Setup.exe" (or Setup.cmd) in your normal Windows session. Setup verifies and installs Node.js LTS
 for your account and asks for one administrator approval to install the lock-screen
 service and the before-sign-in task. The setup dialog shows the address and pairing code.
-Run Uninstall.cmd to remove the service and tasks, then disable the matching Serve route.
+Run "Private Remote Control Uninstall.exe" (or Uninstall.cmd) to remove the service and tasks, then disable the matching Serve route.
 
 See app/README.md for the full instructions.
 الدليل العربي موجود في app/README.ar.md.

@@ -56,12 +56,18 @@ public partial class MainWindow : Window
         Loaded += MainWindow_Loaded;
     }
 
+    private static Icon LoadTrayIcon()
+    {
+        using var stream = System.Windows.Application.GetResourceStream(new Uri("pack://application:,,,/app.ico")).Stream;
+        return new Icon(stream, System.Windows.Forms.SystemInformation.SmallIconSize);
+    }
+
     private System.Windows.Forms.NotifyIcon CreateTrayIcon()
     {
         var icon = new System.Windows.Forms.NotifyIcon
         {
             Text = "Private Remote Control",
-            Icon = SystemIcons.Shield,
+            Icon = LoadTrayIcon(),
             Visible = string.IsNullOrEmpty(_options.ScreenshotPath) && string.IsNullOrEmpty(_options.StopBarScreenshotPath),
         };
 

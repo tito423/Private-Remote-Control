@@ -6,6 +6,7 @@
         Background="Transparent"
         Topmost="True"
         ShowInTaskbar="False"
+        Icon="app.ico"
         ShowActivated="False"
         ResizeMode="NoResize"
         SizeToContent="WidthAndHeight"

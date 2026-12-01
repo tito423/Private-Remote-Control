@@ -72,6 +72,8 @@ $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $pro
 $shortcut.TargetPath = $exe
 $shortcut.Arguments = $arguments
 $shortcut.WorkingDirectory = $app
+$shortcut.IconLocation = "$exe,0"
+$shortcut.Description = 'Private Remote Control'
 $shortcut.Save()
 Start-Process -FilePath $exe -ArgumentList $arguments -WorkingDirectory $app -WindowStyle Hidden
 & $setup -Node $node -LocalPort $LocalPort -HttpsPort $HttpsPort
