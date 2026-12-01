@@ -356,3 +356,7 @@ input, textarea { user-select: text; }
   .dual-panes { grid-template-columns: 1fr 56px 1fr; }
   .preview-col { display: none; }
 }
+
+/* Theme picker in the title bar */
+.theme-select { appearance: auto; padding: 0 6px; }
+.theme-select option { background: var(--surface); color: var(--ink); }

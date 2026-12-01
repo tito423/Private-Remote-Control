@@ -550,6 +550,16 @@
     <string name="theme_dark">Dark</string>
     <string name="theme_light">Light</string>
     <string name="theme_system">Follow device</string>
+    <string name="theme_classic">Classic paper</string>
+    <string name="theme_night">Night</string>
+    <string name="theme_sepia">Sepia</string>
+    <string name="theme_madinah">Madinah green</string>
+    <string name="theme_charcoal">Charcoal</string>
+    <string name="theme_azure">Midnight blue</string>
+    <string name="theme_emerald">Gilded emerald</string>
+    <string name="theme_parchment">Old parchment</string>
+    <string name="theme_rose">Soft rose</string>
+    <string name="theme_contrast">High contrast</string>
     <string name="track_number">Track %1$d</string>
     <string name="transfer_destination_status">%1$s  ·  %2$s</string>
     <string name="transfer_failed">Failed</string>

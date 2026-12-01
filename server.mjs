@@ -285,14 +285,14 @@ export async function serve(config, {
 
       // Unauthenticated bootstrap endpoints (still require Tailscale identity + X-Private-Remote-Control + Origin for POST)
       if (url.pathname === '/api/auth/challenge' && (request.method === 'POST' || request.method === 'GET')) {
-        if (request.headers['x-private-server'] !== '1' || (!get && request.headers.origin !== origin)) {
+        if (request.headers['x-private-remote-control'] !== '1' || (!get && request.headers.origin !== origin)) {
           throw failure(403, 'الطلب لازم يطلع من التطبيق.')
         }
         return json(response, await auth.issueChallenge())
       }
 
       if (request.method === 'POST' && (url.pathname === '/api/auth/pair' || url.pathname === '/api/desktop/pair')) {
-        if (request.headers['x-private-server'] !== '1' || request.headers.origin !== origin) {
+        if (request.headers['x-private-remote-control'] !== '1' || request.headers.origin !== origin) {
           throw failure(403, 'الطلب لازم يطلع من التطبيق.')
         }
         if (url.pathname === '/api/desktop/pair' && !privateNetwork && !(config.demo && config.desktop?.test)) {
@@ -319,7 +319,7 @@ export async function serve(config, {
         return
       }
 
-      if (request.headers['x-private-server'] !== '1' || (!get && request.headers.origin !== origin)) {
+      if (request.headers['x-private-remote-control'] !== '1' || (!get && request.headers.origin !== origin)) {
         throw failure(403, 'الطلب لازم يطلع من التطبيق.')
       }
 

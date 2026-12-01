@@ -232,7 +232,7 @@ public sealed partial class HostBridge : IDisposable
         var prefs = data.Preferences;
         return new
         {
-            version = "1.2.0",
+            version = typeof(HostBridge).Assembly.GetName().Version?.ToString(3) ?? "",
             machineName = Environment.MachineName,
             deviceFingerprint = _identity.FingerprintHex,
             shortDeviceFingerprint = _identity.ShortFingerprint,
@@ -247,12 +247,19 @@ public sealed partial class HostBridge : IDisposable
         };
     }
 
+    /// <summary>Dark, light and the ten named themes (same set as Rafeeq Al-Darb's text Qur'an).</summary>
+    private static readonly HashSet<string> Themes = new(StringComparer.Ordinal)
+    {
+        "dark", "light", "classic", "night", "sepia", "madinah", "charcoal",
+        "azure", "emerald", "parchment", "rose", "contrast",
+    };
+
     private object HandleSavePreferences(JsonElement payload)
     {
         var data = _store.Load();
         if (payload.TryGetProperty("role", out var r) && r.GetString() is string rs && (rs == "server" || rs == "client"))
             data.Preferences.Role = rs;
-        if (payload.TryGetProperty("theme", out var t) && t.GetString() is string ts && (ts == "dark" || ts == "light"))
+        if (payload.TryGetProperty("theme", out var t) && t.GetString() is string ts && Themes.Contains(ts))
             data.Preferences.Theme = ts;
         if (payload.TryGetProperty("language", out var l) && l.GetString() is string ls && (ls == "ar" || ls == "en"))
             data.Preferences.Language = ls;

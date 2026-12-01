@@ -635,7 +635,7 @@ public final class MainActivity extends LocalizedActivity {
     private View navigation() {
         LinearLayout rail = row();
         rail.setPadding(d(5),d(5),d(5),d(4));
-        rail.setBackgroundColor(light ? SURFACE : 0xff18211a);
+        rail.setBackgroundColor(light || Design.themed ? SURFACE : 0xff18211a);
         String[] pages = {"home","files","jobs","drive","trash"};
         String[] names = {getString(R.string.home),getString(R.string.files),getString(R.string.transfers_tab),getString(R.string.drive),getString(R.string.trash)};
         String[] icons = {"home","folder","transfer","upload","trash"};
@@ -645,7 +645,7 @@ public final class MainActivity extends LocalizedActivity {
             int tint = selected ? LIME : MUTED;
             LinearLayout tab = column();
             tab.setGravity(Gravity.CENTER);
-            tab.addView(glyph(icons[index],tint,selected ? 0xff354a34 : 0,18),d(47),d(28));
+            tab.addView(glyph(icons[index],tint,selected ? (Design.themed ? RAISED : 0xff354a34) : 0,18),d(47),d(28));
             TextView label = text(names[index],12,tint,selected);
             label.setGravity(Gravity.CENTER);
             tab.addView(label,-1,d(22));
@@ -686,7 +686,7 @@ public final class MainActivity extends LocalizedActivity {
         space(overlay,9);
         full(overlay,text(compact() ? getString(R.string.home_headline) : getString(R.string.home_headline_multiline),compact() ? 25 : 28,INK,true),-2);
         space(overlay,7);
-        full(overlay,text(getString(R.string.home_subtitle),12,0xffd3e3cd,false),-2);
+        full(overlay,text(getString(R.string.home_subtitle),12,light ? MUTED : 0xffd3e3cd,false),-2);
         int width = getResources().getConfiguration().screenWidthDp;
         FrameLayout.LayoutParams placement = new FrameLayout.LayoutParams(d(compact() ? 265 : width < 375 ? 160 : 180),-1,Gravity.START);
         placement.setMarginStart(d(16));
@@ -1552,7 +1552,9 @@ public final class MainActivity extends LocalizedActivity {
         if (title != null) title.setTextColor(INK);
         TextView body = dialog.findViewById(android.R.id.message);
         if (body != null) body.setTextColor(INK);
-        int buttonColor = light ? Color.rgb(58,110,22) : LIME;
+        if (Design.themed && dialog.getWindow() != null)
+            dialog.getWindow().setBackgroundDrawable(Design.shape(this,SURFACE,18,LINE));
+        int buttonColor = Design.themed ? (light ? INK : LIME) : light ? Color.rgb(58,110,22) : LIME;
         for (int which : new int[]{AlertDialog.BUTTON_POSITIVE,AlertDialog.BUTTON_NEGATIVE,AlertDialog.BUTTON_NEUTRAL}) {
             Button button = dialog.getButton(which);
             if (button != null) button.setTextColor(buttonColor);
@@ -1664,14 +1666,24 @@ public final class MainActivity extends LocalizedActivity {
         space(list,8); full(list,row,-2);
     }
 
+    /** Dark, light, follow device, then the ten named themes (same set as Rafeeq Al-Darb's text Qur'an). */
+    private static final String[] THEME_MODES = {AppSettings.DARK,AppSettings.LIGHT,AppSettings.SYSTEM,
+        "classic","night","sepia","madinah","charcoal","azure","emerald","parchment","rose","contrast"};
+    private static final int[] THEME_NAMES = {R.string.theme_dark,R.string.theme_light,R.string.theme_system,
+        R.string.theme_classic,R.string.theme_night,R.string.theme_sepia,R.string.theme_madinah,R.string.theme_charcoal,
+        R.string.theme_azure,R.string.theme_emerald,R.string.theme_parchment,R.string.theme_rose,R.string.theme_contrast};
+
     private String themeLabel() {
         String mode = AppSettings.theme();
-        return AppSettings.LIGHT.equals(mode) ? getString(R.string.theme_light) : AppSettings.SYSTEM.equals(mode) ? getString(R.string.theme_system) : getString(R.string.theme_dark);
+        for (int i = 0; i < THEME_MODES.length; i++) if (THEME_MODES[i].equals(mode)) return getString(THEME_NAMES[i]);
+        return getString(R.string.theme_dark);
     }
 
     private void pickTheme() {
-        String[] modes = {AppSettings.DARK,AppSettings.LIGHT,AppSettings.SYSTEM};
-        menu(getString(R.string.appearance),new String[]{getString(R.string.theme_dark),getString(R.string.theme_light),getString(R.string.theme_system)},index -> {
+        String[] modes = THEME_MODES;
+        String[] names = new String[THEME_NAMES.length];
+        for (int i = 0; i < names.length; i++) names[i] = getString(THEME_NAMES[i]);
+        menu(getString(R.string.appearance),names,index -> {
             AppSettings.theme(modes[index]);
             if (settingsDialog != null) settingsDialog.dismiss();
             recreate();

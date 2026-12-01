@@ -550,6 +550,16 @@
     <string name="theme_dark">داكن</string>
     <string name="theme_light">فاتح</string>
     <string name="theme_system">حسب الموبايل</string>
+    <string name="theme_classic">الورق الكلاسيكي</string>
+    <string name="theme_night">ليلي</string>
+    <string name="theme_sepia">بنّي دافئ</string>
+    <string name="theme_madinah">أخضر المدينة</string>
+    <string name="theme_charcoal">فحمي</string>
+    <string name="theme_azure">أزرق ليلي</string>
+    <string name="theme_emerald">زمردي مُذهَّب</string>
+    <string name="theme_parchment">رقّ قديم</string>
+    <string name="theme_rose">وردي هادئ</string>
+    <string name="theme_contrast">تباين عالٍ</string>
     <string name="track_number">مسار %1$d</string>
     <string name="transfer_destination_status">%1$s  ·  %2$s</string>
     <string name="transfer_failed">فشل</string>

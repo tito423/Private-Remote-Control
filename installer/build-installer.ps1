@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$WindowsOutput, [string]$CacheRoot = 'E:\psu-cache', [string]$AssetsPath)
+param([string]$WindowsOutput, [string]$CacheRoot = (Join-Path $env:LOCALAPPDATA 'PrivateRemoteControl-build'), [string]$AssetsPath)
 $ErrorActionPreference = 'Stop'
 $project = Split-Path $PSScriptRoot -Parent
 $releases = Join-Path $project 'release-out'
@@ -31,6 +31,14 @@ if (Test-Path -LiteralPath (Join-Path $project 'public')) {
     Copy-Item -LiteralPath (Join-Path $project 'public') -Destination $app -Recurse
 }
 & (Join-Path $project 'desktop\build.ps1') -OutputPath (Join-Path $app 'runtime\desktop\PrivateRemoteControlDesktop.exe') | Out-Null
+& (Join-Path $PSScriptRoot 'host\build-host.ps1') -OutputPath (Join-Path $app 'Private Remote Control Server.exe')
+
+# Bundle Node.js so setup works offline; the same SHA-256 + OpenJS signature check as Install-Node.ps1.
+$nodeCache = Join-Path $CacheRoot 'node-v24.22.3-win-x64\node.exe'
+& (Join-Path $PSScriptRoot 'Install-Node.ps1') -Destination $nodeCache
+New-Item -ItemType Directory -Force -Path (Join-Path $staging 'node') | Out-Null
+Copy-Item -LiteralPath $nodeCache -Destination (Join-Path $staging 'node\node.exe')
+Copy-Item -LiteralPath (Join-Path $project 'licenses\Node.js-LICENSE.txt') -Destination (Join-Path $staging 'node\LICENSE.txt')
 Copy-Item -LiteralPath $WindowsOutput -Destination (Join-Path $staging 'windows') -Recurse
 
 foreach ($name in 'Setup.ps1', 'Setup.cmd', 'Uninstall.ps1', 'Uninstall.cmd', 'Install-Node.ps1', 'README.txt') {

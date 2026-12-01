@@ -168,6 +168,8 @@ final class AppSettings {
     static boolean light(Context context) {
         String mode = theme();
         if (LIGHT.equals(mode)) return true;
+        Object[] named = Design.namedTheme(mode);
+        if (named != null) return (boolean) named[4];
         if (SYSTEM.equals(mode)) {
             int night = context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
             return night != Configuration.UI_MODE_NIGHT_YES;

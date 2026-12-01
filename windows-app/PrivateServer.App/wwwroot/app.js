@@ -276,6 +276,10 @@
   }
 
   // ---- Chrome Rendering ----
+  // Dark, light, then the ten named themes (same set as Rafeeq Al-Darb's text Qur'an); colours in tokens.css.
+  const THEMES = ['dark', 'light', 'classic', 'night', 'sepia', 'madinah', 'charcoal',
+    'azure', 'emerald', 'parchment', 'rose', 'contrast'];
+
   function applyThemeAndLang() {
     renderTailnetNotices();
     document.documentElement.setAttribute('data-theme', state.theme);
@@ -284,7 +288,15 @@
 
     document.getElementById('roleServerLabel').textContent = t('roleServer');
     document.getElementById('roleClientLabel').textContent = t('roleClient');
-    document.getElementById('themeBtn').textContent = state.theme === 'dark' ? `☀ ${t('themeLight')}` : `☾ ${t('themeDark')}`;
+    const themeSelect = document.getElementById('themeSelect');
+    themeSelect.replaceChildren(...THEMES.map((id) => {
+      const option = document.createElement('option');
+      option.value = id;
+      option.textContent = t('theme_' + id);
+      return option;
+    }));
+    themeSelect.value = THEMES.includes(state.theme) ? state.theme : 'dark';
+    themeSelect.title = t('themeLabel');
     document.getElementById('langBtn').textContent = t('langToggle');
 
     const srvBtn = document.getElementById('roleServerBtn');
@@ -2115,8 +2127,8 @@
     rpc('app.savePreferences', { role: 'client' }).catch(() => {});
     switchTab('client-addressbook');
   };
-  document.getElementById('themeBtn').onclick = () => {
-    state.theme = state.theme === 'dark' ? 'light' : 'dark';
+  document.getElementById('themeSelect').onchange = (event) => {
+    state.theme = event.target.value;
     rpc('app.savePreferences', { theme: state.theme }).catch(() => {});
     applyThemeAndLang();
   };
@@ -2153,6 +2165,7 @@
   (async function bootstrap() {
     try {
       const init = await rpc('app.init');
+      document.getElementById('sbVersion').textContent = init.version ? 'v' + init.version : '';
       state.machineName = init.machineName || '';
       state.shortDeviceFp = init.shortDeviceFingerprint || '';
       state.keyExportable = Boolean(init.keyExportable);

@@ -38,8 +38,9 @@ if ($elevated.ExitCode -ne 0) { throw 'Service setup failed. See app\runtime\ins
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $account
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
 $principal = New-ScheduledTaskPrincipal -UserId $account -LogonType Interactive -RunLevel Limited
-$wscript = Join-Path $env:WINDIR 'System32\wscript.exe'
-$serverAction = New-ScheduledTaskAction -Execute $wscript -Argument ('"' + (Join-Path $app 'launch-windows.vbs') + '" "' + $node + '"') -WorkingDirectory $app
+$serverHost = Join-Path $app 'Private Remote Control Server.exe'
+$serverArguments = '--cwd "{0}" --log "{1}" "{2}" "{3}"' -f $app, (Join-Path $app 'runtime\server.log'), $node, (Join-Path $app 'server.mjs')
+$serverAction = New-ScheduledTaskAction -Execute $serverHost -Argument $serverArguments -WorkingDirectory $app
 Register-ScheduledTask -TaskName $serverTask -Action $serverAction -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
 Start-ScheduledTask -TaskName $serverTask
 $ready = $false

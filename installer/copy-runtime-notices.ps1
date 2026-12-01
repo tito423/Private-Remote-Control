@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 $project = Split-Path $PSScriptRoot -Parent
 if (!$AssetsPath) { $AssetsPath = Join-Path $project 'windows-app\PrivateServer.App\obj\project.assets.json' }
 $assets = Get-Content -Raw -LiteralPath $assetsPath | ConvertFrom-Json
-$published = Get-Content -Raw -LiteralPath (Join-Path $WindowsOutput 'PrivateServer.deps.json') | ConvertFrom-Json
+$published = Get-Content -Raw -LiteralPath (Join-Path $WindowsOutput 'PrivateRemoteControl.deps.json') | ConvertFrom-Json
 $destination = Join-Path $WindowsOutput 'licenses'
 New-Item -ItemType Directory -Force -Path $destination | Out-Null
 

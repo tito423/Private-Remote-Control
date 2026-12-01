@@ -16,8 +16,11 @@ $directory = Split-Path $Destination -Parent
 New-Item -ItemType Directory -Force -Path $directory | Out-Null
 $stage = Join-Path $directory ('node-' + [Guid]::NewGuid().ToString('N') + '.exe')
 try {
+    $bundled = Join-Path $PSScriptRoot 'node\node.exe'
     $installed = Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue
-    if ($installed -and (Test-NodeBinary $installed.Source)) {
+    if (Test-NodeBinary $bundled) {
+        [IO.File]::Copy($bundled, $stage)
+    } elseif ($installed -and (Test-NodeBinary $installed.Source)) {
         [IO.File]::Copy($installed.Source, $stage)
     } else {
         Write-Host 'Downloading Node.js LTS from nodejs.org.'

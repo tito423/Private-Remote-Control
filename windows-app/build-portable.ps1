@@ -10,7 +10,7 @@ Write-Host "Publishing portable Private Remote Control Windows App to $OutputDir
 dotnet publish $appProj `
     -c Release `
     -r win-x64 `
-    --self-contained false `
+    --self-contained true `
     -p:UseSharedCompilation=false `
     -o $OutputDir `
     --nologo

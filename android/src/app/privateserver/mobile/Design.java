@@ -22,6 +22,43 @@ final class Design {
     static int LAVENDER = Color.rgb(200, 185, 246), DARK = Color.rgb(27, 43, 23);
     static int RED = Color.rgb(255, 167, 155);
     static boolean light;
+    /** True when one of the ten named colour themes is active (not plain dark/light/system). */
+    static boolean themed;
+
+    /**
+     * The ten named themes, the same set as the text-Qur'an themes in Rafeeq Al-Darb:
+     * id, page, text, accent, isLight. Text/page pairs were measured there at 4.5:1 or more.
+     */
+    static final Object[][] THEMES = {
+        {"classic",   0xFFF8F4E9, 0xFF241C0E, 0xFFB08D2A, true},
+        {"night",     0xFF10293F, 0xFFEFE6D0, 0xFFD4AF37, false},
+        {"sepia",     0xFFEFE0C4, 0xFF3B2A15, 0xFF97701C, true},
+        {"madinah",   0xFFE7F0E4, 0xFF13301F, 0xFF1F7A4C, true},
+        {"charcoal",  0xFF121212, 0xFFEDE4D3, 0xFFC8A951, false},
+        {"azure",     0xFF0B1A2E, 0xFFD8E6F5, 0xFF77B7E8, false},
+        {"emerald",   0xFF07281C, 0xFFF0E2BA, 0xFFD9BA63, false},
+        {"parchment", 0xFFE8DCC0, 0xFF463A20, 0xFF8B6A22, true},
+        {"rose",      0xFFF6E9E6, 0xFF3A2226, 0xFF9C5560, true},
+        {"contrast",  0xFF000000, 0xFFFFFFFF, 0xFFFFD34D, false},
+    };
+
+    static Object[] namedTheme(String id) {
+        for (Object[] theme : THEMES) if (theme[0].equals(id)) return theme;
+        return null;
+    }
+
+    /** WCAG contrast ratio between two opaque colours. */
+    static double contrast(int a, int b) {
+        double la = Color.luminance(a), lb = Color.luminance(b);
+        return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+    }
+
+    /** Mixes {@code b} into {@code a}; amount 0 = a, 1 = b. */
+    static int mix(int a, int b, float amount) {
+        return Color.rgb(Math.round(Color.red(a) + (Color.red(b) - Color.red(a)) * amount),
+            Math.round(Color.green(a) + (Color.green(b) - Color.green(a)) * amount),
+            Math.round(Color.blue(a) + (Color.blue(b) - Color.blue(a)) * amount));
+    }
 
     /** Applies the palette and matching system bars to an activity. */
     static void applyTheme(android.app.Activity activity) {
@@ -56,6 +93,22 @@ final class Design {
             SKY = Color.rgb(164, 205, 240); PINK = Color.rgb(242, 172, 200);
             LAVENDER = Color.rgb(200, 185, 246); DARK = Color.rgb(27, 43, 23);
             RED = Color.rgb(255, 167, 155);
+        }
+        Object[] theme = namedTheme(AppSettings.theme());
+        themed = theme != null;
+        if (themed) {
+            int page = (int) theme[1], text = (int) theme[2], accent = (int) theme[3];
+            BG = page;
+            SURFACE = mix(page, text, 0.05f);
+            RAISED = mix(page, text, 0.10f);
+            LINE = mix(page, text, 0.22f);
+            INK = text;
+            MUTED = mix(text, page, light ? 0.25f : 0.30f);
+            LIME = accent;
+            GOLD = accent;
+            // Text drawn on the accent: whichever of page or text reads better on it
+            // (dark accents such as Madinah green need the light page colour).
+            DARK = contrast(text, accent) >= contrast(page, accent) ? text : page;
         }
     }
 

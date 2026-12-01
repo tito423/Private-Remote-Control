@@ -10,7 +10,7 @@
     <LangVersion>latest</LangVersion>
     <AssemblyName>PrivateRemoteControl</AssemblyName>
     <RootNamespace>PrivateServer.App</RootNamespace>
-    <Version>1.2.0</Version>
+    <Version>2.1.0</Version>
     <Product>Private Remote Control</Product>
   </PropertyGroup>
 

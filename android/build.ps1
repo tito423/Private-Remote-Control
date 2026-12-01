@@ -2,7 +2,7 @@
 param(
     [string]$GradlePath = (Join-Path $PSScriptRoot 'gradlew.bat'),
     [switch]$Offline,
-    [string]$CacheRoot = 'E:\psu-cache'
+    [string]$CacheRoot = (Join-Path $env:LOCALAPPDATA 'PrivateRemoteControl-build')
 )
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot

@@ -4,10 +4,12 @@
 
 Private Remote Control lets you browse selected folders, view or control the Windows desktop over your tailnet, and relay screen sharing between paired Android phones. The Windows app manages pairing, device trust, session approval and shared folders.
 
+Both apps offer dark, light and ten colour themes (Classic paper, Night, Sepia, Madinah green, Charcoal, Midnight blue, Gilded emerald, Old parchment, Soft rose, High contrast): **Settings → Appearance** on Android, the theme list in the Windows app's title bar. The background server shows in Task Manager as **Private Remote Control - server**, with its own icon.
+
 ## Requirements
 
 - Windows 10 (version 22H2) or Windows 11, x64, for the host, with Microsoft Edge WebView2 Runtime. The Windows remote client requires Windows 11 for TLS 1.3. [Microsoft Schannel protocol support](https://learn.microsoft.com/en-us/windows/win32/secauthn/protocols-in-tls-ssl--schannel-ssp-)
-- Tailscale with MagicDNS and HTTPS certificates enabled. Setup installs a pinned Node.js LTS binary for the current user. It verifies both SHA-256 and the OpenJS signature. It uses a matching local copy when available and otherwise downloads it from nodejs.org.
+- Tailscale with MagicDNS and HTTPS certificates enabled. The setup ZIP already contains Node.js v24.22.3, so setup needs no download. Setup checks its SHA-256 and the OpenJS signature before installing it for the current user.
 - Android 8.0 or later. Connect the Android phone or Windows client to the same tailnet and sign in with the allowed Tailscale identity.
 
 ## Install on the host
