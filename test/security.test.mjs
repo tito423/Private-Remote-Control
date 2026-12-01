@@ -406,6 +406,58 @@ test('Tailnet Lock approvals are explicit, signed, trusted, matched to fresh fil
 })
 
 
+test('the laptop owns its name: signed trusted phones rename it, every phone reads it, it is persisted', async (t) => {
+  const { port, pipePath, adminSecret, configPath } = await startStrictServer(t, { persistConfig: true, auth: { allowLegacyClients: true } })
+  const admin = (method, route, body) => adminRequest(pipePath, adminSecret, method, route, body)
+  const saved = async () => JSON.parse(await fs.readFile(configPath, 'utf8')).laptopName
+  async function pair(trusted, deviceName) {
+    const device = generateDevice()
+    const { data: { code } } = await admin('POST', '/admin/pair/create', { trustOnPair: trusted })
+    const paired = await loopbackTailscaleRequest({
+      port, method: 'POST', reqPath: '/api/auth/pair',
+      body: { code, publicKey: device.publicKeyPem, platform: 'android', deviceName },
+    })
+    const { deviceId } = paired.data
+    return {
+      deviceId,
+      async request(reqPath, method = 'GET', body = null, stream = false) {
+        const { data: { nonce } } = await loopbackTailscaleRequest({ port, method: 'POST', reqPath: '/api/auth/challenge' })
+        return signAndSend({ port, deviceId, device, reqPath, method, body, nonce, stream })
+      },
+    }
+  }
+  const rename = (phone, name) => phone.request('/api/laptop-name', 'POST', { name })
+  const owner = await pair(true, 'Owner phone')
+  const second = await pair(true, 'Second phone')
+  const guest = await pair(false, 'Guest phone')
+
+  assert.equal((await second.request('/api/info')).data.laptopName, null)
+  assert.equal((await loopbackTailscaleRequest({ port, method: 'POST', reqPath: '/api/laptop-name', body: { name: 'x' } })).status, 403)
+  assert.equal((await rename(guest, 'Guest name')).status, 403)
+  for (const bad of ['', '   ', 'a\nb', 'a\u202Eb', 'a\u200Bb', 'x'.repeat(61), 7, null, ['a'], undefined]) {
+    assert.equal((await rename(owner, bad)).status, 400)
+    assert.equal((await admin('POST', '/admin/laptop-name', { name: bad })).status, 400)
+  }
+  assert.equal(await saved(), undefined)
+
+  const viewing = await second.request('/api/desktop/stream?monitor=0&quality=1&viewOnly=1', 'GET', null, true)
+  try { assert.equal((await rename(second, 'View only')).status, 403) } finally { viewing.close() }
+
+  assert.deepEqual((await rename(owner, '  لاب  البيت ')).data, { laptopName: 'لاب البيت' })
+  assert.equal(await saved(), 'لاب البيت')
+  const info = (await guest.request('/api/info')).data
+  assert.equal(info.laptopName, 'لاب البيت')
+  assert.equal(info.device, 'لاب البيت')
+  assert.equal((await admin('GET', '/admin/status')).data.device, 'لاب البيت')
+
+  assert.equal((await adminRequest(pipePath, 'wrong-secret', 'POST', '/admin/laptop-name', { name: 'x' })).status, 403)
+  assert.equal((await admin('POST', '/admin/laptop-name', { name: 'Desk "1" <b>' })).status, 200)
+  assert.equal((await second.request('/api/info')).data.laptopName, 'Desk "1" <b>')
+  await admin('POST', '/admin/devices/' + owner.deviceId + '/trust', { trusted: false })
+  assert.equal((await rename(owner, 'Not any more')).status, 403)
+  assert.equal(await saved(), 'Desk "1" <b>')
+})
+
 test('admin validates and persists the integer device limit', async (t) => {
   const { pipePath, adminSecret, configPath } = await startStrictServer(t, { persistConfig: true })
   const update = (body) => adminRequest(pipePath, adminSecret, 'POST', '/admin/auth/policy', body)

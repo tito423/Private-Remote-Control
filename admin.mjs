@@ -6,6 +6,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { failure } from './files.mjs'
+import { cleanLaptopName } from './config.mjs'
 import { protectPath } from './audit.mjs'
 
 const execute = promisify(execFile)
@@ -201,6 +202,16 @@ export async function startAdminChannel({
     return write
   }
 
+  // The laptop owns its display name; paired phones read it from /api/info. `allowed` re-checks the caller at write time.
+  async function setLaptopName(value, { by = 'Windows (local admin)', allowed = async () => {} } = {}) {
+    const name = cleanLaptopName(value)
+    if (!name) throw failure(400, 'اكتب اسم من حرف لـ 60 حرف في سطر واحد.')
+    await allowed()
+    await persistConfigMutation((raw) => { raw.laptopName = name }, () => { config.laptopName = name })
+    audit.log('system', 'info', `اسم اللاب بقى: ${name}`, { by })
+    return { laptopName: name }
+  }
+
   const onAuditEvent = (event) => {
     const payload = `event: ${event.type}\ndata: ${JSON.stringify(event.data)}\n\n`
     for (const client of sseClients) {
@@ -276,7 +287,8 @@ export async function startAdminChannel({
           pid: process.pid,
           startedAt,
           uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
-          device: config.device ?? 'اللابتوب',
+          device: config.laptopName ?? config.device ?? 'اللابتوب',
+          laptopName: config.laptopName ?? null,
           localPort: config.port,
           tailscalePort: config.tailscale?.port ?? 10000,
           tailscaleHost: config.tailscale?.host ?? tailscale.dnsName,
@@ -352,6 +364,11 @@ export async function startAdminChannel({
           body.decision === 'approve' ? 'approve' : 'reject',
           body.trust === true,
         ))
+      }
+
+      if (request.method === 'POST' && pathname === '/admin/laptop-name') {
+        const { name } = await readJson(request)
+        return json(response, await setLaptopName(name))
       }
 
       if (request.method === 'GET' && pathname === '/admin/storage') {
@@ -461,6 +478,7 @@ export async function startAdminChannel({
     pipePath,
     secret,
     channelFile,
+    setLaptopName,
     hasExternalStopBar: () => sseClients.size > 0,
     close: async () => {
       audit.bus.off('event', onAuditEvent)

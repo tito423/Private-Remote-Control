@@ -335,7 +335,7 @@ export async function serve(config, {
       const authCtx = await auth.authenticateRequest(request, url, {
         allowLegacy,
         requireDesktopKeyIfLegacy: isDesktopRoute,
-        requireSignature: production || isPhoneRoute || isTailnetRoute || url.pathname === '/api/thumb' || url.pathname === '/api/desktop/uac-alerts' ||
+        requireSignature: production || isPhoneRoute || isTailnetRoute || url.pathname === '/api/laptop-name' || url.pathname === '/api/thumb' || url.pathname === '/api/desktop/uac-alerts' ||
           url.pathname.startsWith('/api/desktop/uac-alerts/') || ['/api/desktop/resume', '/api/desktop/end'].includes(url.pathname) ||
           (url.pathname === '/api/desktop/ping' && url.searchParams.has('lease')),
       })
@@ -409,10 +409,23 @@ export async function serve(config, {
         return
       }
 
+      if (request.method === 'POST' && url.pathname === '/api/laptop-name') {
+        const deviceId = authCtx.device?.id
+        const mayRename = async () => {
+          const live = deviceId ? await auth.getDeviceById(deviceId) : null
+          if (!live?.trusted || desktop.isDeviceViewOnly(deviceId)) throw failure(403, 'تغيير اسم اللاب متاح لجهاز موثوق فقط.')
+        }
+        if (!privateNetwork || authCtx.legacy || !trusted || !admin) throw failure(403, 'تغيير اسم اللاب متاح لجهاز موثوق فقط.')
+        await mayRename()
+        const { name } = await readJson(request, 1024)
+        return json(response, await admin.setLaptopName(name, { by: authCtx.device.deviceName, allowed: mayRename }), 200, extraHeaders)
+      }
+
       if (get && url.pathname === '/api/info') {
         const identity = await auth.ensureServerIdentity()
         return json(response, {
-          device: config.device ?? 'اللابتوب',
+          device: config.laptopName ?? config.device ?? 'اللابتوب',
+          laptopName: config.laptopName ?? null,
           roots: await files.roots({ trusted }),
           chunkSize,
           textLimit,

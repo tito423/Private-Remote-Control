@@ -333,6 +333,7 @@ public final class MainActivity extends LocalizedActivity {
         int attempt = ++connectionAttempt;
         work(() -> new Remote(endpoint).details(), data -> {
             if (attempt != connectionAttempt || !endpoint.equals(address)) return;
+            adoptLaptopName(endpoint, data);
             folders = data.optJSONArray("roots");
             if (folders == null) folders = new JSONArray();
             connected = true;
@@ -1449,12 +1450,12 @@ public final class MainActivity extends LocalizedActivity {
     private void laptopActions(AppSettings.Laptop laptop) {
         menu(laptop.name, new String[]{getString(R.string.rename), getString(R.string.laptop_remove)}, which -> {
             if (which == 0) {
-                prompt(getString(R.string.rename), laptop.name, getString(R.string.laptop_name), getString(R.string.save), name -> {
-                    if (AppSettings.laptop(laptop.address) == null) return;
-                    AppSettings.saveLaptop(laptop.address, name, laptop.address, false);
-                    UacAlerts.resume(this);
-                    render();
-                });
+                // The laptop keeps the name, so every paired phone shows the same one.
+                prompt(getString(R.string.rename), laptop.name, getString(R.string.laptop_name), getString(R.string.save), name ->
+                    work(() -> new Remote(laptop.address).post("laptop-name", Remote.object("name", name)), data -> {
+                        adoptLaptopName(laptop.address, data);
+                        render();
+                    }, this::toast));
             } else {
                 confirm(getString(R.string.laptop_remove), getString(R.string.laptop_remove_confirm, laptop.name),
                     getString(R.string.laptop_remove), () -> {
@@ -1465,6 +1466,14 @@ public final class MainActivity extends LocalizedActivity {
                     });
             }
         });
+    }
+
+    private void adoptLaptopName(String endpoint, JSONObject data) {
+        AppSettings.Laptop saved = AppSettings.laptop(endpoint);
+        String name = data.isNull("laptopName") ? "" : data.optString("laptopName").trim();
+        if (saved == null || name.isEmpty() || name.equals(saved.name)) return;
+        AppSettings.saveLaptop(endpoint, name, endpoint, false);
+        UacAlerts.resume(this);
     }
 
     private void addLaptop() {

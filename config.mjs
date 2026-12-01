@@ -2,6 +2,14 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { protectPath } from './audit.mjs'
 
+/** A plain one-line name: no control, bidi-override or zero-width characters. Returns null when invalid. */
+export function cleanLaptopName(value) {
+  if (typeof value !== 'string') return null
+  const name = value.normalize('NFC').trim().replace(/ +/g, ' ')
+  if (!name || [...name].length > 60 || /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Zl}\p{Zp}]/u.test(name)) return null
+  return name
+}
+
 const validPort = (value) => Number.isInteger(value) && value > 0 && value <= 65535
 
 export async function readLocalConfig(filename) {

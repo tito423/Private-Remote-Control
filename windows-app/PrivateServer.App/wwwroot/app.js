@@ -468,6 +468,7 @@
           <div class="hm-box"><div class="hm-k">${esc(t('trusted'))}</div><div class="hm-v ltr">${state.devices.filter((d) => d.trusted).length}</div></div>
         </div>
         <div class="hero-actions">
+          ${st ? `<button class="btn" id="heroRenameBtn" type="button">${esc(t('renameLaptop'))}</button>` : ''}
           <button class="btn primary" id="heroRefreshBtn" type="button">${esc(t('refresh'))}</button>
         </div>
       </section>
@@ -643,6 +644,15 @@
 
     // Wire events
     document.getElementById('heroRefreshBtn').onclick = () => refreshServerDashboard();
+    const renameBtn = document.getElementById('heroRenameBtn');
+    if (renameBtn) renameBtn.onclick = async () => {
+      const name = prompt(t('renameLaptopPrompt'), st.device || '');
+      if (name === null) return;
+      try {
+        await rpc('server.laptopName', { name });
+        refreshServerDashboard();
+      } catch (e) { toast(e.message, true); }
+    };
     document.getElementById('pairTrustCheckbox').onchange = (e) => { state.pairTrustCheck = e.target.checked; };
     const createBtn = document.getElementById('btnCreatePairCode');
     if (createBtn) createBtn.onclick = async () => {

@@ -71,6 +71,8 @@ public sealed partial class HostBridge : IDisposable
             "server.status" => await AdminRawJsonAsync("GET", "/admin/status", null, ct),
             "server.tailnetPending" => await AdminRawJsonAsync("GET", "/admin/tailnet/pending", null, ct),
             "server.tailnetSign" => await AdminRawJsonAsync("POST", "/admin/tailnet/sign", payload.GetRawText(), ct),
+            "server.laptopName" => await AdminRawJsonAsync("POST", "/admin/laptop-name",
+                JsonSerializer.Serialize(new { name = GetString(payload, "name") }), ct),
             "server.devices" => await AdminRawJsonAsync("GET", "/admin/devices", null, ct),
             "server.pairStatus" => await AdminRawJsonAsync("GET", "/admin/pair/status", null, ct),
             "server.pairCreate" => await AdminRawJsonAsync("POST", "/admin/pair/create", payload.GetRawText(), ct),
