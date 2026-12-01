@@ -338,6 +338,9 @@
     const st = state.serverStatus;
     document.getElementById('sideCardDot').className = 'dot ' + (st?.tailscale?.online ? 'live' : 'muted');
     document.getElementById('sideCardHost').textContent = st?.tailscaleHost || st?.tailscale?.dnsName || '—';
+    // Which Tailscale account this laptop is signed in with (masked by the server).
+    document.getElementById('sideCardAccount').textContent = st?.tailscale?.loginHint
+      ? `${t('tailscaleAccount')}: ${st.tailscale.loginHint}` : t('tailscaleNoAccount');
     document.getElementById('sideCardFp').textContent = st?.shortServerFingerprint ? `FP ${st.shortServerFingerprint}` : `CNG ${state.shortDeviceFp}`;
 
     const chip = document.getElementById('activeSessionChip');

@@ -36,6 +36,7 @@ public partial class MainWindow : Window
     public MainWindow(AppLaunchOptions options)
     {
         InitializeComponent();
+        FitToWorkArea();
         _options = options;
         _admin = new AdminPipeClient(options.ProjectDir, options.AdminChannelOverride);
         _store = new ClientStore(options.StoreDirOverride);
@@ -71,6 +72,23 @@ public partial class MainWindow : Window
         icon.ContextMenuStrip = menu;
         icon.DoubleClick += (_, _) => ShowMainWindow();
         return icon;
+    }
+
+    /// <summary>
+    /// Keeps the whole window, title bar included, on the screen. A 1920x1200 laptop at 150 %
+    /// scaling has a 1280x752 work area, smaller than the 1360x840 default and the 1040x680
+    /// minimum, so the centred window pushed its title bar (minimize/maximize/close) off the top.
+    /// </summary>
+    private void FitToWorkArea()
+    {
+        var area = SystemParameters.WorkArea;
+        MinWidth = Math.Min(MinWidth, area.Width);
+        MinHeight = Math.Min(MinHeight, area.Height);
+        Width = Math.Min(Width, area.Width);
+        Height = Math.Min(Height, area.Height);
+        WindowStartupLocation = WindowStartupLocation.Manual;
+        Left = area.Left + (area.Width - Width) / 2;
+        Top = area.Top + (area.Height - Height) / 2;
     }
 
     private void ShowMainWindow()
