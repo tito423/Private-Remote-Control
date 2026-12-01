@@ -16,7 +16,10 @@ import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
+import javax.net.ssl.X509ExtendedTrustManager;
 import javax.net.ssl.X509TrustManager;
+import javax.net.ssl.SSLEngine;
+import java.net.Socket;
 
 /** Adds a pairing-time leaf public-key pin to the platform's trust checks. */
 final class ServerTls {
@@ -70,20 +73,53 @@ final class ServerTls {
         throw new GeneralSecurityException("Platform certificate trust manager is unavailable.");
     }
 
+    /**
+     * Platform validation plus the pairing-time leaf pin.
+     *
+     * It is an X509ExtendedTrustManager on purpose: the TLS stack then calls the Socket/SSLEngine
+     * variants, and the platform gets the hostname from them. Android refuses the plain
+     * checkServerTrusted(chain, authType) whenever the app's network security config has a
+     * domain-config (ours does, for 127.0.0.1), so with a plain X509TrustManager every pinned
+     * connection after pairing failed with "Could not verify the connection certificate"
+     * (2.1.1, found on two real phones).
+     */
     static X509TrustManager withCertificatePin(X509TrustManager platform, String expectedPin) {
-        return new X509TrustManager() {
+        X509ExtendedTrustManager extended = platform instanceof X509ExtendedTrustManager ? (X509ExtendedTrustManager) platform : null;
+        return new X509ExtendedTrustManager() {
             @Override public X509Certificate[] getAcceptedIssuers() { return platform.getAcceptedIssuers(); }
 
             @Override public void checkClientTrusted(X509Certificate[] chain, String authType) throws CertificateException {
                 platform.checkClientTrusted(chain, authType);
             }
 
+            @Override public void checkClientTrusted(X509Certificate[] chain, String authType, Socket socket) throws CertificateException {
+                if (extended != null) extended.checkClientTrusted(chain, authType, socket); else platform.checkClientTrusted(chain, authType);
+            }
+
+            @Override public void checkClientTrusted(X509Certificate[] chain, String authType, SSLEngine engine) throws CertificateException {
+                if (extended != null) extended.checkClientTrusted(chain, authType, engine); else platform.checkClientTrusted(chain, authType);
+            }
+
             @Override public void checkServerTrusted(X509Certificate[] chain, String authType) throws CertificateException {
                 platform.checkServerTrusted(chain, authType);
-                if (chain.length == 0 || !expectedPin.equals(pin(chain[0]))) {
-                    throw new CertificateException("The server certificate key changed. Pair again on the laptop.");
-                }
+                requirePin(chain, expectedPin);
+            }
+
+            @Override public void checkServerTrusted(X509Certificate[] chain, String authType, Socket socket) throws CertificateException {
+                if (extended != null) extended.checkServerTrusted(chain, authType, socket); else platform.checkServerTrusted(chain, authType);
+                requirePin(chain, expectedPin);
+            }
+
+            @Override public void checkServerTrusted(X509Certificate[] chain, String authType, SSLEngine engine) throws CertificateException {
+                if (extended != null) extended.checkServerTrusted(chain, authType, engine); else platform.checkServerTrusted(chain, authType);
+                requirePin(chain, expectedPin);
             }
         };
+    }
+
+    private static void requirePin(X509Certificate[] chain, String expectedPin) throws CertificateException {
+        if (chain.length == 0 || !expectedPin.equals(pin(chain[0]))) {
+            throw new CertificateException("The server certificate key changed. Pair again on the laptop.");
+        }
     }
 }
