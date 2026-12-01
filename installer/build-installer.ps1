@@ -21,7 +21,8 @@ foreach ($name in 'package.json', 'config.example.json', 'launch-windows.vbs', '
 Copy-Item -LiteralPath (Join-Path $project 'licenses') -Destination $app -Recurse
 foreach ($name in 'desktop.mjs', 'session-host.mjs', 'resume.mjs', 'uac-alerts.mjs', 'boot-server.mjs',
     'setup-privileged.ps1', 'install-session-service.ps1', 'update-session-service.ps1', 'uninstall-session-service.ps1',
-    'session-service-install-paths.ps1', 'register-before-signin-task.ps1') {
+    'session-service-install-paths.ps1', 'register-before-signin-task.ps1',
+    'enable-windows-sign-in.ps1', 'verify-windows-tls.ps1') {
     Copy-Item -LiteralPath (Join-Path $project "desktop\$name") -Destination (Join-Path $app 'desktop')
 }
 foreach ($name in 'setup.ps1', 'initialize.mjs') {

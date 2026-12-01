@@ -15,6 +15,8 @@ dotnet publish $appProj `
     -o $OutputDir `
     --nologo
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with code $LASTEXITCODE" }
+# Debug symbols (including referenced projects') carry the build machine's paths; they stay out of the package.
+Get-ChildItem -LiteralPath $OutputDir -Recurse -Filter *.pdb | Remove-Item -Force
 
 # Record SHA-256 hashes of every shipped binary (§6)
 $hashFile = Join-Path $OutputDir 'SHA256SUMS.txt'

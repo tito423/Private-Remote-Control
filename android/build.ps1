@@ -2,7 +2,10 @@
 param(
     [string]$GradlePath = (Join-Path $PSScriptRoot 'gradlew.bat'),
     [switch]$Offline,
-    [string]$CacheRoot = (Join-Path $env:LOCALAPPDATA 'PrivateRemoteControl-build')
+    [string]$CacheRoot = (Join-Path $env:LOCALAPPDATA 'PrivateRemoteControl-build'),
+    # Optional: F-Droid aFreeRDP APKs (any ABIs) whose native libraries enable "Windows sign-in" (RDP).
+    # Each must be signed and match the SHA-256 in F-Droid's index; see licenses/freerdp-android/README.md.
+    [string[]]$RdpArchive = @()
 )
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
@@ -47,7 +50,33 @@ if (!(Test-Path -LiteralPath $store)) {
 $unsigned = Join-Path $env:GRADLE_USER_HOME 'private-server-universal-build\outputs\apk\release\PrivateRemoteControl-release-unsigned.apk'
 $aligned = Join-Path $CacheRoot 'android-aligned.apk'
 $signed = Join-Path $CacheRoot 'android-signed.apk'
-Invoke-Step (Join-Path $tools 'zipalign.exe') @('-f', '4', $unsigned, $aligned)
+if ($RdpArchive) {
+    # Copy the FreeRDP native libraries into the APK, stored (not compressed) so Android
+    # can map them directly; zipalign -p then page-aligns them.
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $withRdp = Join-Path $CacheRoot 'android-rdp-unsigned.apk'
+    Copy-Item -LiteralPath $unsigned -Destination $withRdp -Force
+    $target = [IO.Compression.ZipFile]::Open($withRdp, 'Update')
+    try {
+        foreach ($reference in $RdpArchive) {
+            Invoke-Step (Join-Path $tools 'apksigner.bat') @('verify', $reference)
+            $source = [IO.Compression.ZipFile]::OpenRead((Get-Item -LiteralPath $reference).FullName)
+            try {
+                foreach ($entry in $source.Entries) {
+                    # libsqlcipher is aFreeRDP's own bookmark store; the JNI client does not load it.
+                    if ($entry.FullName -notmatch '^lib/[\w-]+/([\w.-]+\.so)$' -or $Matches[1] -eq 'libsqlcipher.so') { continue }
+                    $existing = $target.GetEntry($entry.FullName)
+                    if ($existing) { $existing.Delete() }
+                    $copy = $target.CreateEntry($entry.FullName, [IO.Compression.CompressionLevel]::NoCompression)
+                    $in = $entry.Open(); $out = $copy.Open()
+                    try { $in.CopyTo($out) } finally { $out.Dispose(); $in.Dispose() }
+                }
+            } finally { $source.Dispose() }
+        }
+    } finally { $target.Dispose() }
+    $unsigned = $withRdp
+}
+Invoke-Step (Join-Path $tools 'zipalign.exe') @('-f', '-p', '4', $unsigned, $aligned)
 Invoke-Step (Join-Path $tools 'apksigner.bat') @('sign', '--ks', $store, '--ks-key-alias', 'private-server-universal',
     '--ks-pass', "file:$passwordFile", '--v1-signing-enabled', 'false', '--v2-signing-enabled', 'true',
     '--v3-signing-enabled', 'true', '--v4-signing-enabled', 'false', '--out', $signed, $aligned)

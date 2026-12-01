@@ -1,0 +1,9 @@
+<Project>
+  <!-- Reproducible, path-free binaries: no build-machine folder names in the DLL/PDB of a public release. -->
+  <PropertyGroup>
+    <Deterministic>true</Deterministic>
+    <PathMap>$(MSBuildThisFileDirectory)=/_/windows-app/</PathMap>
+    <!-- Debug symbols stay on the build machine; they carry its source paths. -->
+    <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
+  </PropertyGroup>
+</Project>

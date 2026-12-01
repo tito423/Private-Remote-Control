@@ -6,6 +6,7 @@ if (!(Test-Path -LiteralPath $serviceKey)) {
     return
 }
 Assert-InstalledService
+Set-SessionServiceLabel
 Assert-SessionDirectory $installDirectory $secureProgram
 $project = Split-Path $PSScriptRoot -Parent
 $builtExe = Join-Path $project 'runtime\desktop\PrivateRemoteControlDesktop.exe'

@@ -5,7 +5,9 @@ if (!$operator.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
 }
 $project = Split-Path $PSScriptRoot -Parent
 $stateFile = Join-Path $project 'config.local.json'
-$settings = Get-Content -Raw -LiteralPath $stateFile | ConvertFrom-Json -AsHashtable
+# Works in Windows PowerShell 5.1 (no -AsHashtable / utf8NoBOM), which every Windows has.
+$settings = Get-Content -Raw -Encoding UTF8 -LiteralPath $stateFile | ConvertFrom-Json
+function Write-Utf8([string]$path, [string]$text) { [IO.File]::WriteAllText($path, $text, [Text.UTF8Encoding]::new($false)) }
 if (!$settings.desktop.binary) { throw 'Set up the paired desktop companion first' }
 $edition = (Get-ItemProperty 'HKLM:/SOFTWARE/Microsoft/Windows NT/CurrentVersion').EditionID
 if ($edition -notmatch 'Professional|Enterprise|Education') { throw 'This Windows edition does not host Remote Desktop' }
@@ -58,8 +60,7 @@ $blocked += @('::/1','8000::/1')
 
 $audit = Join-Path $project 'runtime/desktop/windows-sign-in-before.local.json'
 if (!(Test-Path -LiteralPath $audit)) {
-    @{ deny=$previous; port=$retained.PortNumber; nla=$retained.UserAuthentication; security=$retained.SecurityLayer } |
-        ConvertTo-Json | Set-Content -LiteralPath $audit -Encoding utf8NoBOM
+    Write-Utf8 $audit (@{ deny=$previous; port=$retained.PortNumber; nla=$retained.UserAuthentication; security=$retained.SecurityLayer } | ConvertTo-Json)
 }
 
 if (Get-NetFirewallRule -Name $rules[0] -ErrorAction SilentlyContinue) {
@@ -89,14 +90,15 @@ try {
     }
     if (!$cert) { throw 'Windows did not provision a Remote Desktop certificate' }
     if (!(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)) { throw 'RDP is not listening' }
-    $pin = $cert.GetCertHashString([System.Security.Cryptography.HashAlgorithmName]::SHA256)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $pin = [BitConverter]::ToString($sha.ComputeHash($cert.RawData)).Replace('-', '') } finally { $sha.Dispose() }
     if ($pin -notmatch '^[a-fA-F0-9]{64}$') { throw 'Windows certificate pin is unavailable' }
     $active = Get-ItemProperty -LiteralPath $listener
     if ($active.UserAuthentication -ne 1 -or $active.SecurityLayer -ne 2) { throw 'Windows security policy did not persist' }
     $protocol = & (Join-Path $PSScriptRoot 'verify-windows-tls.ps1') -Port $port -Fingerprint $pin
     Set-Service -Name TermService -StartupType Automatic
-    $settings.desktop.windows = @{ host=$ip; port=$port; fingerprint=$pin }
-    $settings | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $stateFile -Encoding utf8NoBOM
+    $settings.desktop | Add-Member -NotePropertyName windows -NotePropertyValue ([pscustomobject]@{ host=$ip; port=$port; fingerprint=$pin }) -Force
+    Write-Utf8 $stateFile ($settings | ConvertTo-Json -Depth 8)
     [pscustomobject]@{ ListenerReady=$true; AuthorizedPhones=$phones.Count; NLA=$true; Tls=$protocol; CertificatePin=$true }
 } catch {
     if ($previous -ne 0) {

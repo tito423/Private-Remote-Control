@@ -25,6 +25,7 @@ if ($builtHash -ne $installedHash) { throw 'The installed executable has a diffe
 $create = 'create {0} binPath= "\"{1}\" service {2}" obj= LocalSystem start= auto' -f $serviceName, $installedExe, $owner.Value
 Invoke-SessionServiceControl $create
 Assert-InstalledService
+Set-SessionServiceLabel
 Invoke-SessionServiceControl ("failure {0} reset= 86400 actions= restart/5000/restart/15000/restart/60000" -f $serviceName)
 Invoke-SessionServiceControl ("failureflag {0} 1" -f $serviceName)
 

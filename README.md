@@ -32,6 +32,16 @@ For a source checkout, run `desktop/build.ps1` and `scripts/setup.ps1` in PowerS
 - **Windows.** Verify the published binary hashes, open the app, and use the Client tab to add the HTTPS address and enter the pairing code.
 - Compare the pairing fingerprint on both screens. Open the Server tab to create another code or revoke a device. Each code expires after five minutes and works once.
 
+## Windows sign-in from Android (optional)
+
+On Windows Pro, Enterprise or Education the Android app can also open a full Windows sign-in (RDP with NLA) to the host. Pair the phone first, then run this once in an Administrator PowerShell on the host:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Private Remote Control\app\desktop\enable-windows-sign-in.ps1"
+```
+
+It moves RDP to port 33489, allows it only from your own Android devices on the tailnet, blocks every other address, and pins the host's RDP certificate for the app. In the Android app choose **Windows sign-in**. The FreeRDP libraries behind it are listed in [licenses/freerdp-android](licenses/freerdp-android/README.md).
+
 ## Security
 
 Node listens on `127.0.0.1`. Use Tailscale Serve inside your tailnet and leave Funnel off. The apps validate the HTTPS certificate and hostname. Pairing pins both the HTTPS leaf certificate’s public key and the server’s application signing key. If the TLS public key changes, create a new code and pair again. Subsequent API calls use a fresh challenge signed with the paired device’s private key. Android uses Android Keystore, and the Windows app protects its device key with Windows DPAPI.

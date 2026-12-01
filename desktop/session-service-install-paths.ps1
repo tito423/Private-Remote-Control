@@ -33,6 +33,12 @@ function New-SessionDirectorySecurity([Security.Principal.SecurityIdentifier]$Re
 $secureProgram = New-SessionDirectorySecurity $usersSid
 $secureData = New-SessionDirectorySecurity $owner
 
+# Readable name in services.msc and Task Manager instead of the bare service key.
+function Set-SessionServiceLabel {
+    Invoke-SessionServiceControl ('config {0} DisplayName= "Private Remote Control - Session Host"' -f $serviceName)
+    Invoke-SessionServiceControl ('description {0} "Private Remote Control: lock-screen and desktop session host for remote control from your paired devices."' -f $serviceName)
+}
+
 function Invoke-SessionServiceControl([string]$Arguments) {
     $options = @{
         FilePath = Join-Path $env:SystemRoot 'System32\sc.exe'
