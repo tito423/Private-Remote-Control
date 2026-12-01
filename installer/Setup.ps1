@@ -9,8 +9,9 @@ $serverTask = 'Private Remote Control - Windows companion'
 $appTask = 'Private Remote Control - Windows App'
 
 function Copy-PackageDirectory([string]$source, [string]$destination) {
-    & robocopy.exe $source $destination /E /XJ /NFL /NDL /NJH /NJS /NP | Out-Null
-    if ($LASTEXITCODE -ge 8) { throw "Could not copy $source" }
+    # /R:5 /W:2: a locked file fails in ~10 s with a message instead of robocopy's default endless retries.
+    & robocopy.exe $source $destination /E /XJ /NFL /NDL /NJH /NJS /NP /R:5 /W:2 | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "Could not copy $source. Close Private Remote Control and run Setup again." }
 }
 if (!(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'app\server.mjs')) -or
     !(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'windows\PrivateRemoteControl.exe'))) {
@@ -18,6 +19,12 @@ if (!(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'app\server.mjs')) -or
 }
 foreach ($name in @($appTask, $serverTask)) {
     if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName $name }
+}
+# An open Windows app (started from the Start menu or by an earlier Setup) locks its files during an update.
+$running = Get-Process -Name PrivateRemoteControl -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$windows\*" }
+if ($running) {
+    Write-Host 'Closing the open Private Remote Control window to update it.'
+    $running | ForEach-Object { if (!$_.CloseMainWindow() -or !$_.WaitForExit(5000)) { Stop-Process -Id $_.Id -Force } }
 }
 Copy-PackageDirectory (Join-Path $PSScriptRoot 'app') $app
 Copy-PackageDirectory (Join-Path $PSScriptRoot 'windows') $windows
