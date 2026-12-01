@@ -4,9 +4,9 @@
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
 $appProj = Join-Path $PSScriptRoot 'PrivateServer.App\PrivateServer.App.csproj'
-if (!$OutputDir) { $OutputDir = Join-Path $projectRoot 'dist\PrivateServer-Windows' }
+if (!$OutputDir) { $OutputDir = Join-Path $projectRoot 'dist\PrivateRemoteControl-Windows' }
 
-Write-Host "Publishing portable Private Server Windows App to $OutputDir ..."
+Write-Host "Publishing portable Private Remote Control Windows App to $OutputDir ..."
 dotnet publish $appProj `
     -c Release `
     -r win-x64 `
@@ -28,4 +28,4 @@ $lines = foreach ($f in $files) {
 }
 [System.IO.File]::WriteAllLines($hashFile, [string[]]$lines, (New-Object System.Text.UTF8Encoding $false))
 Write-Host "Portable build ready. Recorded $($lines.Count) binary SHA-256 hashes in $hashFile"
-Get-Item -LiteralPath (Join-Path $OutputDir 'PrivateServer.exe') | Select-Object FullName, Length
+Get-Item -LiteralPath (Join-Path $OutputDir 'PrivateRemoteControl.exe') | Select-Object FullName, Length

@@ -16,14 +16,14 @@ using Microsoft.Win32.SafeHandles;
 
 internal sealed class SessionService : ServiceBase
 {
-    internal const string Name = "PrivateServerUniversalSessionHost";
+    internal const string Name = "PrivateRemoteControlSessionHost";
     private const string RelayPrefix = Name + "-";
     private static readonly SecurityIdentifier SystemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
     private static readonly SecurityIdentifier AdministratorsSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
     private static readonly string InstallDirectory =
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "PrivateServerUniversal", "SessionHost");
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "PrivateRemoteControl", "SessionHost");
     private static readonly string SecretDirectory =
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "PrivateServerUniversal");
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "PrivateRemoteControl");
     private static readonly string SecretPath = Path.Combine(SecretDirectory, "session-host.secret");
 
     private readonly SecurityIdentifier owner;
@@ -45,7 +45,7 @@ internal sealed class SessionService : ServiceBase
     internal static int Run(string ownerSid)
     {
         if (!IsSystem() || !String.Equals(CurrentExecutable(),
-            Path.Combine(InstallDirectory, "PrivateServerDesktop.exe"), StringComparison.OrdinalIgnoreCase))
+            Path.Combine(InstallDirectory, "PrivateRemoteControlDesktop.exe"), StringComparison.OrdinalIgnoreCase))
             return 4;
 
         var sid = new SecurityIdentifier(ownerSid);

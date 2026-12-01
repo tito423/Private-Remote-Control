@@ -9,7 +9,7 @@ const upload = 'https://www.googleapis.com/upload/drive/v3/files?'
 const uuid = /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
 
 export function credentialsFile() {
-  return process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Private Server', 'drive.json') : null
+  return process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Private Remote Control', 'drive.json') : null
 }
 
 export async function tokenRequest(fields, network = fetch) {

@@ -288,7 +288,7 @@ final class DeviceAuth {
         connection.setInstanceFollowRedirects(false);
         connection.setRequestMethod("POST");
         connection.setDoOutput(true);
-        connection.setRequestProperty("X-Private-Server", "1");
+        connection.setRequestProperty("X-Private-Remote-Control", "1");
         connection.setRequestProperty("Origin", key(base));
         connection.setRequestProperty("Content-Type", "application/json");
         try (OutputStream out = connection.getOutputStream()) { out.write(json.getBytes(StandardCharsets.UTF_8)); }

@@ -22,7 +22,7 @@ internal static class Program
     private static async Task<int> Main()
     {
         Console.OutputEncoding = Encoding.UTF8;
-        Console.WriteLine("=== PrivateServer Windows Client Security & TLS Tests (§8) ===");
+        Console.WriteLine("=== PrivateRemoteControl Windows Client Security & TLS Tests (§8) ===");
 
         await RunTest("1. HTTP downgrade is refused before socket open", TestHttpDowngradeRefused);
         await RunTest("2. Non-Tailscale hostnames are refused", TestNonTailnetRefused);

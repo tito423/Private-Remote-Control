@@ -120,7 +120,7 @@ internal static class DesktopHost
             Rectangle initialBounds;
             if (!TryResolveMonitorBounds(display, out initialBounds) || quality < 0 || quality > 3) return 4;
 
-            using (DesktopPower.Acquire("Private Server: live desktop session"))
+            using (DesktopPower.Acquire("Private Remote Control: live desktop session"))
                 return RunStream(display, quality, initialBounds);
         }
         catch
@@ -200,7 +200,7 @@ internal static class DesktopHost
         currentMonitor = display;
         currentQuality = quality;
         protoV2 = protocolV2;
-        using (DesktopPower.Acquire("Private Server: live secure desktop session"))
+        using (DesktopPower.Acquire("Private Remote Control: live secure desktop session"))
         {
             relay.WriteByte(1);
             stdoutStream = relay;
@@ -979,7 +979,7 @@ internal static class DesktopHost
             ClientSize = new Size(298, 38);
             BackColor = Color.FromArgb(29, 42, 34);
             ForeColor = Color.White;
-            var status = new Label { Text = "Private Server • Remote control active", Left = 9, Top = 10, Width = 226, Height = 19 };
+            var status = new Label { Text = "Private Remote Control • Remote control active", Left = 9, Top = 10, Width = 226, Height = 19 };
             var cancel = new Button { Text = "Stop", Left = 233, Top = 4, Width = 59, Height = 29, FlatStyle = FlatStyle.Flat };
             cancel.Click += delegate { StopFromLaptop(); Close(); };
             Controls.Add(status);
@@ -1021,7 +1021,7 @@ internal static class DesktopHost
             Size = vs.Size;
             var notice = new Label
             {
-                Text = "Private Server • Privacy mode active (click Stop bar to end)",
+                Text = "Private Remote Control • Privacy mode active (click Stop bar to end)",
                 ForeColor = Color.FromArgb(140, 160, 145),
                 AutoSize = true,
                 Font = new Font("Segoe UI", 12F, FontStyle.Regular)
@@ -1050,7 +1050,7 @@ internal static class DesktopHost
             TopMost = true;
             ShowInTaskbar = false;
             FormBorderStyle = FormBorderStyle.FixedToolWindow;
-            Text = "Private Server • Chat";
+            Text = "Private Remote Control • Chat";
             ClientSize = new Size(320, 108);
             BackColor = Color.FromArgb(24, 33, 27);
             ForeColor = Color.White;

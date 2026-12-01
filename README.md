@@ -1,8 +1,8 @@
-# Private Server
+# Private Remote Control
 
 [العربي](README.ar.md)
 
-Private Server lets you browse selected folders, view or control the Windows desktop over your tailnet, and relay screen sharing between paired Android phones. The Windows app manages pairing, device trust, session approval and shared folders.
+Private Remote Control lets you browse selected folders, view or control the Windows desktop over your tailnet, and relay screen sharing between paired Android phones. The Windows app manages pairing, device trust, session approval and shared folders.
 
 ## Requirements
 

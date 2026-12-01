@@ -16,7 +16,7 @@ $listener = "$terminal/WinStations/RDP-Tcp"
 $retained = Get-ItemProperty -LiteralPath $listener
 $previous = (Get-ItemProperty -LiteralPath $terminal).fDenyTSConnections
 $port = 33489
-$rules = @('PrivateServer-WindowsSignIn-Trusted','PrivateServer-WindowsSignIn-BlockOther')
+$rules = @('PrivateRemoteControl-WindowsSignIn-Trusted','PrivateRemoteControl-WindowsSignIn-BlockOther')
 
 $state = tailscale status --json | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0 -or $state.BackendState -ne 'Running' -or !$state.Self.Online) { throw 'Tailscale is not connected' }
@@ -65,12 +65,12 @@ if (!(Test-Path -LiteralPath $audit)) {
 if (Get-NetFirewallRule -Name $rules[0] -ErrorAction SilentlyContinue) {
     Set-NetFirewallRule -Name $rules[0] -LocalAddress $ip -RemoteAddress $phones -InterfaceAlias $adapter -Enabled True | Out-Null
 } else {
-    New-NetFirewallRule -Name $rules[0] -DisplayName 'Private Server Windows sign-in for paired tailnet phones' -Direction Inbound -Enabled True -Action Allow -Profile Any -Protocol TCP -LocalPort $port -LocalAddress $ip -RemoteAddress $phones -InterfaceAlias $adapter -ErrorAction Stop | Out-Null
+    New-NetFirewallRule -Name $rules[0] -DisplayName 'Private Remote Control Windows sign-in for paired tailnet phones' -Direction Inbound -Enabled True -Action Allow -Profile Any -Protocol TCP -LocalPort $port -LocalAddress $ip -RemoteAddress $phones -InterfaceAlias $adapter -ErrorAction Stop | Out-Null
 }
 if (Get-NetFirewallRule -Name $rules[1] -ErrorAction SilentlyContinue) {
     Set-NetFirewallRule -Name $rules[1] -RemoteAddress $blocked -Enabled True | Out-Null
 } else {
-    New-NetFirewallRule -Name $rules[1] -DisplayName 'Private Server block unapproved RDP addresses' -Direction Inbound -Enabled True -Action Block -Profile Any -Protocol TCP -LocalPort $port -RemoteAddress $blocked -ErrorAction Stop | Out-Null
+    New-NetFirewallRule -Name $rules[1] -DisplayName 'Private Remote Control block unapproved RDP addresses' -Direction Inbound -Enabled True -Action Block -Profile Any -Protocol TCP -LocalPort $port -RemoteAddress $blocked -ErrorAction Stop | Out-Null
 }
 
 try {

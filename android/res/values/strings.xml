@@ -6,12 +6,12 @@
     <string name="ab_repeat_disabled">تم إلغاء تكرار A-B</string>
     <string name="ab_repeat_enabled">تكرار المقطع A-B شغّال</string>
     <string name="ab_repeat_short">A-B</string>
-    <string name="about_app">Private Server %1$s · اتصال تيل سكيل مشفّر</string>
+    <string name="about_app">Private Remote Control %1$s · اتصال تيل سكيل مشفّر</string>
     <string name="acknowledge">حسنًا</string>
     <string name="all">الكل</string>
     <string name="all_displays">كل الشاشات معًا (عرض موحّد)</string>
-    <string name="app_brand">Private Server</string>
-    <string name="app_name">Private Server</string>
+    <string name="app_brand">Private Remote Control</string>
+    <string name="app_name">Private Remote Control</string>
     <string name="uac_alert_title">طلب صلاحية مسؤول على اللاب</string>
     <string name="uac_alert_channel">طلبات صلاحية المسؤول</string>
     <string name="uac_alert_open">افتح شاشة اللاب عشان تشوف طلب ويندوز.</string>
@@ -145,7 +145,7 @@
     <string name="destination_phone">إلى الموبايل</string>
     <string name="details">التفاصيل</string>
     <string name="device">جهاز</string>
-    <string name="device_pairing_explanation">اعمل اقتران بمفتاح الجهاز: كل طلب هيتوقّع بمفتاح محفوظ في الموبايل ومينفعش يتنسخ. طلّع رمز اقتران من تطبيق Private Server على اللاب.</string>
+    <string name="device_pairing_explanation">اعمل اقتران بمفتاح الجهاز: كل طلب هيتوقّع بمفتاح محفوظ في الموبايل ومينفعش يتنسخ. طلّع رمز اقتران من تطبيق Private Remote Control على اللاب.</string>
     <string name="disable_auto_sync">إيقاف المزامنة التلقائية</string>
     <string name="disable_background_playback">إيقاف التشغيل في الخلفية</string>
     <string name="disable_lock_on_exit">عدم قفل اللاب عند الخروج</string>
@@ -553,7 +553,7 @@
     <string name="track_number">مسار %1$d</string>
     <string name="transfer_destination_status">%1$s  ·  %2$s</string>
     <string name="transfer_failed">فشل</string>
-    <string name="transfer_notification_channel">نقل ملفات Private Server</string>
+    <string name="transfer_notification_channel">نقل ملفات Private Remote Control</string>
     <string name="transfer_paused">تم إيقاف النقل مؤقتًا.</string>
     <string name="transfer_row">%1$s %2$s · %3$d%% (%4$s)</string>
     <string name="transfer_running">جاري</string>
@@ -687,7 +687,7 @@
     <string name="phone_control_open_settings">افتح إعدادات إمكانية الوصول</string>
     <string name="phone_control_battery">اسمح للتطبيق يشتغل في الخلفية</string>
     <string name="phone_control_on">التحكم شغّال على الموبايل ده.</string>
-    <string name="phone_control_off">التحكم مقفول. شغّل «برايفت سيرفر» من إعدادات إمكانية الوصول.</string>
+    <string name="phone_control_off">التحكم مقفول. شغّل «برايفت ريموت كنترول» من إعدادات إمكانية الوصول.</string>
     <string name="phone_control_description">ينقل اللمس والكتابة من الموبايل المقترن أثناء جلسة مشاركة وافقت عليها.</string>
     <string name="phone_control_summary">التحكم في الموبايل ده من موبايلك التاني</string>
     <string name="phone_key_back">رجوع</string>

@@ -47,13 +47,13 @@ const server = http.createServer(async (request, response) => {
     try { await fs.rename(temp, destination) }
     finally { await fs.unlink(temp).catch(() => {}) }
     success = true
-    console.log('Google Drive linked. Refresh the Drive tab in Private Server.')
+    console.log('Google Drive linked. Refresh the Drive tab in Private Remote Control.')
   } catch {
     process.exitCode = 1
     console.error('Google Drive authorization did not complete.')
   }
-  const caption = success ? 'جوجل درايف اتربط. ارجع لتطبيق Private Server واضغط تحديث.' : 'ربط جوجل درايف ماكملش.'
-  response.end('<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><title>Private Server</title><h1>' + caption + '</h1></html>')
+  const caption = success ? 'جوجل درايف اتربط. ارجع لتطبيق Private Remote Control واضغط تحديث.' : 'ربط جوجل درايف ماكملش.'
+  response.end('<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><title>Private Remote Control</title><h1>' + caption + '</h1></html>')
   clearTimeout(timer)
   server.close()
 })

@@ -1153,7 +1153,7 @@ public final class DesktopActivity extends LocalizedActivity {
         ui.post(() -> {
             if (isDestroyed() || clipboardManager == null) return;
             suppressNextLocalClip = true;
-            clipboardManager.setPrimaryClip(ClipData.newPlainText("Private Server", text));
+            clipboardManager.setPrimaryClip(ClipData.newPlainText("Private Remote Control", text));
             toast(getString(R.string.computer_clipboard_text_synced));
         });
     }
@@ -1447,13 +1447,13 @@ public final class DesktopActivity extends LocalizedActivity {
     }
 
     private void savePngToGallery(byte[] png) throws IOException {
-        String name = "PrivateServer-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date()) + ".png";
+        String name = "PrivateRemoteControl-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date()) + ".png";
         if (Build.VERSION.SDK_INT >= 29) {
             ContentResolver cr = getContentResolver();
             ContentValues cv = new ContentValues();
             cv.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
             cv.put(MediaStore.MediaColumns.MIME_TYPE, "image/png");
-            cv.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Private Server");
+            cv.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Private Remote Control");
             cv.put(MediaStore.MediaColumns.IS_PENDING, 1);
             Uri uri = cr.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
             if (uri == null) throw new AppError(R.string.cannot_save_image_to_gallery);
@@ -1465,7 +1465,7 @@ public final class DesktopActivity extends LocalizedActivity {
             cv.put(MediaStore.MediaColumns.IS_PENDING, 0);
             cr.update(uri, cv, null, null);
         } else {
-            File dir = new File(getExternalFilesDir(Environment.DIRECTORY_PICTURES), "Private Server");
+            File dir = new File(getExternalFilesDir(Environment.DIRECTORY_PICTURES), "Private Remote Control");
             if (!dir.exists()) dir.mkdirs();
             try (FileOutputStream out = new FileOutputStream(new File(dir, name))) {
                 out.write(png);
@@ -2092,7 +2092,7 @@ public final class DesktopActivity extends LocalizedActivity {
 
     private void phoneUnlock(int request) {
         KeyguardManager keyguard = getSystemService(KeyguardManager.class);
-        Intent confirmation = keyguard.createConfirmDeviceCredentialIntent("Private Server", getString(R.string.confirm_phone_lock_windows));
+        Intent confirmation = keyguard.createConfirmDeviceCredentialIntent("Private Remote Control", getString(R.string.confirm_phone_lock_windows));
         if (confirmation == null) {
             pendingWindowsUser = pendingWindowsPassword = null;
             status.setText(getString(R.string.enable_phone_lock_windows));

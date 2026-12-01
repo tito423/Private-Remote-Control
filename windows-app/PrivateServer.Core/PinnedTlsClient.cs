@@ -182,7 +182,7 @@ public sealed partial class PinnedTlsClient : IDisposable
     public async Task<(string Nonce, string ServerFingerprint, string ShortServerFingerprint)> RequestChallengeAsync(CancellationToken ct = default)
     {
         using var req = new HttpRequestMessage(HttpMethod.Post, new Uri(BaseUri, "/api/auth/challenge"));
-        req.Headers.Add("X-Private-Server", "1");
+        req.Headers.Add("X-Private-Remote-Control", "1");
         req.Headers.Add("Origin", OriginHeader);
         req.Content = new StringContent("{}", Encoding.UTF8, "application/json");
 
@@ -215,7 +215,7 @@ public sealed partial class PinnedTlsClient : IDisposable
         }, RequestJsonOptions);
 
         using var req = new HttpRequestMessage(HttpMethod.Post, new Uri(BaseUri, "/api/auth/pair"));
-        req.Headers.Add("X-Private-Server", "1");
+        req.Headers.Add("X-Private-Remote-Control", "1");
         req.Headers.Add("Origin", OriginHeader);
         req.Content = new StringContent(payload, Encoding.UTF8, "application/json");
 
@@ -287,7 +287,7 @@ public sealed partial class PinnedTlsClient : IDisposable
             var sig = _identity.SignRequest(method.Method, pathWithQuery, ts, nonce, DeviceId);
 
             using var req = new HttpRequestMessage(method, new Uri(BaseUri, pathWithQuery));
-            req.Headers.Add("X-Private-Server", "1");
+            req.Headers.Add("X-Private-Remote-Control", "1");
             if (method != HttpMethod.Get && method != HttpMethod.Head)
                 req.Headers.Add("Origin", OriginHeader);
             req.Headers.Add("X-Device-Id", DeviceId);

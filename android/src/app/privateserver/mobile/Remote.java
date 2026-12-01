@@ -74,7 +74,7 @@ final class Remote {
         connection.setReadTimeout(desktopTimeout > 0 ? desktopTimeout : AppSettings.timeout(suffix.startsWith("/api/drive/") ? 110000 : 25000));
         connection.setInstanceFollowRedirects(false);
         connection.setRequestMethod(method);
-        connection.setRequestProperty("X-Private-Server", "1");
+        connection.setRequestProperty("X-Private-Remote-Control", "1");
         connection.setRequestProperty("Accept-Encoding", "identity");
         if (!method.equals("GET") && !method.equals("HEAD")) connection.setRequestProperty("Origin", DeviceAuth.key(base));
         DeviceAuth.apply(connection, base, method, suffix, desktopTimeout);

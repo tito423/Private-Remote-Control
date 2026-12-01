@@ -117,7 +117,7 @@ export async function startAdminChannel({
   const secret = randomBytes(32).toString('base64url')
   const pipeId = config.adminPipeId ?? `ps-${config.port}-${process.pid}-${randomUUID().slice(0, 8)}`
   const pipePath = process.platform === 'win32'
-    ? `\\\\.\\pipe\\PrivateServer-Admin-${pipeId}`
+    ? `\\\\.\\pipe\\PrivateRemoteControl-Admin-${pipeId}`
     : path.join(runtimeDir, `${pipeId}.sock`)
   const channelFile = config.adminChannelFile ?? path.join(runtimeDir, 'admin-channel.json')
 
@@ -149,10 +149,10 @@ export async function startAdminChannel({
 
   async function getApkReleaseInfo() {
     const distDir = path.join(projectDir, 'dist')
-    let releaseName = 'Private-Server.apk'
+    let releaseName = 'Private-Remote-Control.apk'
     try {
       const txt = (await fs.readFile(path.join(distDir, 'release-name.txt'), 'utf8')).trim()
-      if (/^Private Server [0-9]+\.[0-9]+\.[0-9]+\.apk$/.test(txt)) releaseName = txt
+      if (/^Private Remote Control [0-9]+\.[0-9]+\.[0-9]+\.apk$/.test(txt)) releaseName = txt
     } catch {}
     const apkPath = path.join(distDir, releaseName)
     const stat = await fs.stat(apkPath).catch(() => null)
@@ -250,7 +250,7 @@ export async function startAdminChannel({
 
       if (request.method === 'GET' && pathname === '/admin/status') {
         const lockScreenBinary = path.join(process.env.ProgramFiles || 'C:\\Program Files',
-          'PrivateServer', 'SessionHost', 'PrivateServerDesktop.exe')
+          'PrivateRemoteControl', 'SessionHost', 'PrivateRemoteControlDesktop.exe')
         const [identity, tailscale, desktopReady, driveReady, transcodeReady, apk, devices, lockScreenBinaryStat] = await Promise.all([
           auth.ensureServerIdentity(),
           getTailscaleCached(),

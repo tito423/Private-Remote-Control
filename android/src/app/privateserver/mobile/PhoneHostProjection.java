@@ -123,7 +123,7 @@ final class PhoneHostProjection implements AutoCloseable {
         }
         Point size = displaySize();
         reader = newReader(size.x, size.y);
-        display = projection.createVirtualDisplay("Private Server", reader.getWidth(), reader.getHeight(),
+        display = projection.createVirtualDisplay("Private Remote Control", reader.getWidth(), reader.getHeight(),
             density, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, worker);
         if (display == null) throw new IllegalStateException("Android did not create the capture display");
     }

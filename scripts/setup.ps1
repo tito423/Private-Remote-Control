@@ -78,5 +78,5 @@ if ($DeferPairing) {
         "رمز الاقتران صالح لخمس دقايق / Pairing code expires in five minutes:"
         $grouped
     ) -join [Environment]::NewLine
-    [Windows.Forms.MessageBox]::Show($text, 'Private Server') | Out-Null
+    [Windows.Forms.MessageBox]::Show($text, 'Private Remote Control') | Out-Null
 }

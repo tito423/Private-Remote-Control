@@ -13,7 +13,7 @@ internal static class PhoneMic
 {
     private const int Rate = 16000, Channels = 1, Bits = 16;
     private static readonly string RestoreFile = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PrivateServer", "mic-restore.txt");
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PrivateRemoteControl", "mic-restore.txt");
 
     internal static int Run()
     {

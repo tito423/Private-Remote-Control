@@ -312,7 +312,7 @@ public sealed partial class HostBridge : IDisposable
     private static object HandleSetAutoStart(JsonElement payload)
     {
         bool enable = GetBool(payload, "enable");
-        var exePath = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "PrivateServer.exe");
+        var exePath = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "PrivateRemoteControl.exe");
         return StartupManager.SetAppAutoStart(enable, exePath);
     }
 

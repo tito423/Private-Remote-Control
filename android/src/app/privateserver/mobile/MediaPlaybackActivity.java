@@ -363,7 +363,7 @@ public final class MediaPlaybackActivity extends LocalizedActivity implements Pl
         OkHttpClient mediaHttp = HTTP.newBuilder().certificatePinner(new okhttp3.CertificatePinner.Builder()
             .add(host, "sha256/" + certificatePin).build()).build();
         OkHttpDataSource.Factory dataFactory = new OkHttpDataSource.Factory(mediaHttp);
-        dataFactory.setDefaultRequestProperties(Collections.singletonMap("X-Private-Server", "1"));
+        dataFactory.setDefaultRequestProperties(Collections.singletonMap("X-Private-Remote-Control", "1"));
         DefaultExtractorsFactory extractors = new DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true);
         DefaultMediaSourceFactory sourceFactory = new DefaultMediaSourceFactory(dataFactory, extractors);
 

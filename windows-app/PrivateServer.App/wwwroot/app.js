@@ -441,7 +441,7 @@
             <span class="dot ${st ? 'live' : 'red'}"></span>
             <span>${esc(st ? t('serverRunning') : t('serverOffline'))}</span>
           </div>
-          <div class="hero-title">${esc(st?.device || state.machineName || 'Private Server')}</div>
+          <div class="hero-title">${esc(st?.device || state.machineName || 'Private Remote Control')}</div>
           <div class="hero-sub">
             <span class="ltr">${esc(st?.tailscaleHost ? `https://${st.tailscaleHost}:${st.tailscalePort}` : `127.0.0.1:${st?.localPort ?? 4872}`)}</span>
             ${st?.shortServerFingerprint ? `<span class="ltr">FP ${esc(st.shortServerFingerprint)}</span>` : ''}
@@ -617,7 +617,7 @@
             <div class="card-title">${esc(t('apkCard'))}</div>
             <span class="pill sky ltr">${esc(st?.apk?.version ? `v${st.apk.version}` : '—')}</span>
           </div>
-          <div class="kv"><div class="kv-k">${esc(st?.apk?.name || 'Private-Server.apk')}</div><div class="kv-v ltr">${esc(st?.apk?.sha256 ? st.apk.sha256.slice(0, 24) + '…' : '—')}</div></div>
+          <div class="kv"><div class="kv-k">${esc(st?.apk?.name || 'Private-Remote-Control.apk')}</div><div class="kv-v ltr">${esc(st?.apk?.sha256 ? st.apk.sha256.slice(0, 24) + '…' : '—')}</div></div>
           <div class="row-actions">
             <button class="btn sm" id="btnCopyApkUrl" type="button" ${st?.apk?.installUrl ? '' : 'disabled'}>${esc(t('copyLink'))}</button>
             <button class="btn sm primary" id="btnQrApkUrl" type="button" ${st?.apk?.installUrl ? '' : 'disabled'}>${esc(t('showQr'))}</button>
@@ -875,7 +875,7 @@
             <div class="row-item">
               <div>
                 <div class="row-title">${esc(t('serverTaskLabel'))}</div>
-                <div class="row-sub ltr">Private Server Universal - Windows companion (${esc(state.startup?.serverTaskState || 'Unknown')})</div>
+                <div class="row-sub ltr">Private Remote Control - Windows companion (${esc(state.startup?.serverTaskState || 'Unknown')})</div>
               </div>
               <span class="pill ${state.startup?.serverTaskEnabled ? 'lime' : ''}">${state.startup?.serverTaskEnabled ? 'Enabled' : 'Manual'}</span>
             </div>
@@ -883,7 +883,7 @@
             <div class="row-item">
               <div>
                 <div class="row-title">${esc(t('appAutoStartLabel'))}</div>
-                <div class="row-sub ltr">Private Server Universal - Windows App</div>
+                <div class="row-sub ltr">Private Remote Control - Windows App</div>
               </div>
               <button class="btn sm ${state.startup?.appAutoStartEnabled ? 'primary' : ''}" id="btnToggleAppAutoStart" type="button">
                 ${state.startup?.appAutoStartEnabled ? 'ON' : 'OFF'}

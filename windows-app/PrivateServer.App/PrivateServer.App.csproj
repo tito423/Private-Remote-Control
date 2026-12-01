@@ -8,10 +8,10 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <LangVersion>latest</LangVersion>
-    <AssemblyName>PrivateServer</AssemblyName>
+    <AssemblyName>PrivateRemoteControl</AssemblyName>
     <RootNamespace>PrivateServer.App</RootNamespace>
     <Version>1.2.0</Version>
-    <Product>Private Server</Product>
+    <Product>Private Remote Control</Product>
   </PropertyGroup>
 
   <ItemGroup>

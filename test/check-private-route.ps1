@@ -15,11 +15,11 @@ if ($state.BackendState -ne 'Running' -or !$state.Self.Online -or $state.CertDom
 $bind = @(Get-NetTCPConnection -LocalPort $config.port -State Listen)
 if ($bind.Count -ne 1 -or $bind[0].LocalAddress -ne '127.0.0.1') { throw 'Server is not loopback-only' }
 
-$headers = @{ 'X-Private-Server'='1' }
+$headers = @{ 'X-Private-Remote-Control'='1' }
 $info = Invoke-RestMethod -Uri "$base/api/info" -Headers $headers -TimeoutSec 15
 $plain = Invoke-WebRequest -Uri "$expectedTarget/api/info" -Headers $headers -SkipHttpErrorCheck -TimeoutSec 10
 $wrong = Invoke-WebRequest -Uri "$expectedTarget/api/info" -Headers @{
-    'X-Private-Server'='1'; Host=$route; 'Tailscale-User-Login'='invalid-owner@example.invalid'
+    'X-Private-Remote-Control'='1'; Host=$route; 'Tailscale-User-Login'='invalid-owner@example.invalid'
 } -SkipHttpErrorCheck -TimeoutSec 10
 if (!$info.remote -or $plain.StatusCode -ne 403 -or $wrong.StatusCode -ne 403) { throw 'Unexpected authentication result' }
 
@@ -30,13 +30,13 @@ foreach ($disk in $disks) {
 }
 if ($disks.Count -eq 0) { throw 'No volumes were found' }
 $refused = Invoke-WebRequest -Uri "$base/api/mkdir" -Method Post -Headers @{
-    'X-Private-Server'='1'; Origin=$base
+    'X-Private-Remote-Control'='1'; Origin=$base
 } -ContentType 'application/json' -Body (@{ root=$disks[0].id; path=''; name='PrivateServer_QA_Deny_Write' } | ConvertTo-Json -Compress) -SkipHttpErrorCheck -TimeoutSec 10
 if ($refused.StatusCode -ne 403) { throw 'Unexpected write result on volume' }
 
-$download = Join-Path $project 'runtime/served-Private-Server.apk'
+$download = Join-Path $project 'runtime/served-Private-Remote-Control.apk'
 $releaseName = Get-Content -Raw -LiteralPath (Join-Path $project 'dist/release-name.txt')
-if ($releaseName -cnotmatch '^Private Server [0-9]+\.[0-9]+\.[0-9]+\.apk$') { throw 'Invalid APK release name' }
+if ($releaseName -cnotmatch '^Private Remote Control [0-9]+\.[0-9]+\.[0-9]+\.apk$') { throw 'Invalid APK release name' }
 $served = Invoke-WebRequest -Uri "$base/install" -OutFile $download -PassThru -TimeoutSec 15
 $apk = Join-Path $project "dist/$releaseName"
 $disposition = $served.Headers['Content-Disposition'] -join ''

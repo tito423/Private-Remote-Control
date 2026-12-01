@@ -3,8 +3,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
-$exePath = Join-Path $projectRoot 'dist\PrivateServer-Windows\PrivateServer.exe'
-$taskName = 'Private Server - Windows App'
+$exePath = Join-Path $projectRoot 'dist\PrivateRemoteControl-Windows\PrivateRemoteControl.exe'
+$taskName = 'Private Remote Control - Windows App'
 
 if ($Disable) {
     Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue

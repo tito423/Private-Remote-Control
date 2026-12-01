@@ -20,7 +20,7 @@ internal static class PointerWindow
         {
             window.Paint += (sender, args) => {
                 using (var font = new Font("Segoe UI",28,FontStyle.Bold))
-                    args.Graphics.DrawString("Private Server",font,Brushes.White,56,60);
+                    args.Graphics.DrawString("Private Remote Control",font,Brushes.White,56,60);
                 using (var font = new Font("Segoe UI",16))
                     args.Graphics.DrawString("Pointer test screen",font,Brushes.White,60,115);
             };

@@ -42,7 +42,7 @@ async function startFixture(t, fileCount) {
     await fs.rm(dir, { recursive: true, force: true })
   })
   const base = `http://127.0.0.1:${server.address().port}`
-  const get = (route) => fetch(base + route, { headers: { 'X-Private-Server': '1' } })
+  const get = (route) => fetch(base + route, { headers: { 'X-Private-Remote-Control': '1' } })
   return { base, get, library }
 }
 
@@ -111,7 +111,7 @@ test('paged listing handles 12,000+ files with filtering, search, sorting, secti
   assert.ok(ctx.playlist.length >= 2 && ctx.playlist.length <= 250)
   assert.equal(ctx.playlist[ctx.index].name, 'Episode_01.mkv')
 
-  // Transcode rejects without X-Private-Server header
+  // Transcode rejects without X-Private-Remote-Control header
   const unauthTranscode = await fetch(
     (await get('/api/info')).url.replace('/api/info', '/api/transcode?root=lib&path=Episode_01.mkv')
   )

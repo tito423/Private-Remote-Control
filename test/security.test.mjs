@@ -70,7 +70,7 @@ function loopbackTailscaleRequest({ port, host = 'laptop.tailnet.ts.net:10000', 
   return new Promise((resolve, reject) => {
     const reqHeaders = {
       Host: host,
-      'X-Private-Server': '1',
+      'X-Private-Remote-Control': '1',
       ...headers,
     }
     if (login) reqHeaders['Tailscale-User-Login'] = login
@@ -714,7 +714,7 @@ test('§8 + DECISIONS: untrusted approval (reject/timeout/approve), view-only en
       headers: {
         Host: 'laptop.tailnet.ts.net:10000',
         'Tailscale-User-Login': 'owner@example.invalid',
-        'X-Private-Server': '1',
+        'X-Private-Remote-Control': '1',
         'X-Device-Id': paired.deviceId,
         'X-Auth-Nonce': chApprove,
         'X-Auth-Timestamp': String(ts),
@@ -795,7 +795,7 @@ test('§8 + DECISIONS: untrusted approval (reject/timeout/approve), view-only en
       headers: {
         Host: 'laptop.tailnet.ts.net:10000',
         'Tailscale-User-Login': 'owner@example.invalid',
-        'X-Private-Server': '1',
+        'X-Private-Remote-Control': '1',
         'X-Device-Id': paired.deviceId,
         'X-Auth-Nonce': chUnattended,
         'X-Auth-Timestamp': String(ts2),

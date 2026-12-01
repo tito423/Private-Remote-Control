@@ -138,7 +138,7 @@ public final class MainActivity extends LocalizedActivity {
         offerSharedFiles();
     }
 
-    // ==================== Share INTO Private Server (save on the laptop) ====================
+    // ==================== Share INTO Private Remote Control (save on the laptop) ====================
 
     private final ArrayList<Uri> sharedIn = new ArrayList<>();
     private String sharedText;

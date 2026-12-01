@@ -55,7 +55,7 @@ async function start(t, options = {}) {
   t.after(() => new Promise((resolve) => server.close(resolve)))
   const request = (action, options = {}) => fetch(address + '/api/' + action, {
     ...options,
-    headers: { 'X-Private-Server': '1', Origin: address, ...options.headers },
+    headers: { 'X-Private-Remote-Control': '1', Origin: address, ...options.headers },
   })
   const post = (action, data) => request(action, {
     method:'POST', body:JSON.stringify(data), headers:{ 'Content-Type':'application/json' },
@@ -71,7 +71,7 @@ test('owner verification, cross-site writes, blocked paths and excluded app fold
   assert.equal((await request('info',{ headers:{ 'Sec-Fetch-Site':'cross-site' } })).status,403)
   assert.equal((await request('mkdir',{ method:'POST', headers:{ Origin:'https://example.net' }, body:'{}' })).status,403)
   const remote = (identity) => new Promise((resolve) => {
-    const headers = { Host:'example.tailnet.ts.net:10000','X-Private-Server':'1' }
+    const headers = { Host:'example.tailnet.ts.net:10000','X-Private-Remote-Control':'1' }
     if (identity) headers['Tailscale-User-Login'] = identity
     http.get({ host:'127.0.0.1',port,path:'/api/info',headers }, (result) => {
       result.resume()
@@ -194,7 +194,7 @@ test('remote desktop pairing is one-use and a locked heartbeat keeps the stream 
   const controller = new AbortController()
   t.after(() => controller.abort())
   const frames = await fetch(address + '/api/desktop/stream?monitor=0&quality=1',{
-    signal:controller.signal,headers:{'X-Private-Server':'1',...headers(claimed.key)},
+    signal:controller.signal,headers:{'X-Private-Remote-Control':'1',...headers(claimed.key)},
   })
   assert.equal(frames.status,200)
   const ticket = frames.headers.get('x-desktop-session')

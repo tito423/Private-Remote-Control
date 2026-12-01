@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'session-service-install-paths.ps1')
 
 $project = Split-Path -Parent $PSScriptRoot
-$builtExe = Join-Path $project 'runtime\desktop\PrivateServerDesktop.exe'
+$builtExe = Join-Path $project 'runtime\desktop\PrivateRemoteControlDesktop.exe'
 if (!(Test-Path -LiteralPath $builtExe -PathType Leaf)) {
     throw 'The package is missing its desktop companion.'
 }

@@ -1158,7 +1158,7 @@ export function makeDesktop({
         return { ok: true, simulated: true, delaySeconds: 5 }
       }
       const shutdownExe = path.join(process.env.WINDIR ?? 'C:\\Windows', 'System32', 'shutdown.exe')
-      await execute(shutdownExe, ['/r', '/t', '5', '/c', 'Private Server remote restart'], { windowsHide: true, timeout: 4000 })
+      await execute(shutdownExe, ['/r', '/t', '5', '/c', 'Private Remote Control remote restart'], { windowsHide: true, timeout: 4000 })
       return { ok: true, delaySeconds: 5 }
     }
 

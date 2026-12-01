@@ -1,4 +1,4 @@
-$serviceName = 'PrivateServerUniversalSessionHost'
+$serviceName = 'PrivateRemoteControlSessionHost'
 $systemSid = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
 $adminSid = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
 $usersSid = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
@@ -10,10 +10,10 @@ if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 $owner = [Security.Principal.SecurityIdentifier]::new($OwnerSid)
 if (!$owner.IsAccountSid()) { throw 'The launching user must have a Windows account SID.' }
 
-$programRoot = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'PrivateServerUniversal'
+$programRoot = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'PrivateRemoteControl'
 $installDirectory = Join-Path $programRoot 'SessionHost'
-$installedExe = Join-Path $installDirectory 'PrivateServerDesktop.exe'
-$secretDirectory = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'PrivateServerUniversal'
+$installedExe = Join-Path $installDirectory 'PrivateRemoteControlDesktop.exe'
+$secretDirectory = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'PrivateRemoteControl'
 $secretFile = Join-Path $secretDirectory 'session-host.secret'
 $serviceKey = "HKLM:\SYSTEM\CurrentControlSet\Services\$serviceName"
 $expectedImagePath = '"{0}" service {1}' -f $installedExe, $owner.Value

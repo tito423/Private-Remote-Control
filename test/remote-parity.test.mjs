@@ -62,7 +62,7 @@ async function setupServer(t, { trustOnPair = true } = {}) {
     const publicKey = kp.publicKey.export({ format: 'pem', type: 'spki' }).toString('utf8')
     const res = await fetch(`${address}/api/auth/pair`, {
       method: 'POST',
-      headers: { 'X-Private-Server': '1', Origin: address, 'Content-Type': 'application/json' },
+      headers: { 'X-Private-Remote-Control': '1', Origin: address, 'Content-Type': 'application/json' },
       body: JSON.stringify({ code, publicKey, deviceName, platform: 'android' }),
     })
     assert.equal(res.status, 200)
@@ -71,7 +71,7 @@ async function setupServer(t, { trustOnPair = true } = {}) {
     async function signedFetch(method, urlPath, body, extraHeaders = {}, signal) {
       const chRes = await fetch(`${address}/api/auth/challenge`, {
         method: 'GET',
-        headers: { 'X-Private-Server': '1' },
+        headers: { 'X-Private-Remote-Control': '1' },
       })
       assert.equal(chRes.status, 200)
       const { nonce } = await chRes.json()
@@ -80,7 +80,7 @@ async function setupServer(t, { trustOnPair = true } = {}) {
       const canonical = `${method.toUpperCase()}\n${parsed.pathname}${parsed.search}\n${ts}\n${nonce}\n${info.deviceId}`
       const sig = cryptoSign('sha256', Buffer.from(canonical, 'utf8'), kp.privateKey).toString('base64url')
       const headers = {
-        'X-Private-Server': '1',
+        'X-Private-Remote-Control': '1',
         'X-Device-Id': info.deviceId,
         'X-Auth-Nonce': nonce,
         'X-Auth-Timestamp': ts,
@@ -251,7 +251,7 @@ test('clipboard sync both directions preserves exact Arabic/Unicode, PNG images,
   assert.equal((await sameRes.json()).unchanged, true)
 
   // 2. Laptop -> Phone: simulate Windows user copying Arabic text
-  const laptopText = 'تم النسخ من اللابتوب بنجاح ✓ — Private Server 🚀'
+  const laptopText = 'تم النسخ من اللابتوب بنجاح ✓ — Private Remote Control 🚀'
   const clipFile = path.join(runtime, 'mock-clipboard.json')
   await fs.writeFile(clipFile, JSON.stringify({
     seq: getJson.seq + 5,

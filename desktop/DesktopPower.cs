@@ -106,7 +106,7 @@ internal sealed class DesktopPower : IDisposable
                     addressValue.Equals(UnmapIPv4(connection.LocalEndPoint.Address)) &&
                     IsTailscaleIPv4(connection.RemoteEndPoint.Address));
                 if (connected && power == null)
-                    power = Acquire("Private Server: Windows Remote Desktop connection");
+                    power = Acquire("Private Remote Control: Windows Remote Desktop connection");
                 else if (!connected && power != null)
                 {
                     power.Dispose();

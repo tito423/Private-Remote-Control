@@ -11,7 +11,7 @@
   "roots": [],
   "runtime": "runtime",
   "desktop": {
-    "binary": "runtime/desktop/PrivateServerDesktop.exe",
+    "binary": "runtime/desktop/PrivateRemoteControlDesktop.exe",
     "state": "runtime/desktop/auth"
   },
   "auth": {

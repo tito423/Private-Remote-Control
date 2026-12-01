@@ -5,7 +5,7 @@ param(
     [string]$Node
 )
 $ErrorActionPreference = 'Stop'
-$bootTask = 'Private Server Universal - Before sign-in'
+$bootTask = 'Private Remote Control - Before sign-in'
 $project = Split-Path $PSScriptRoot -Parent
 Start-Transcript -Path (Join-Path $project 'runtime\installer-service.log') -Append | Out-Null
 try {

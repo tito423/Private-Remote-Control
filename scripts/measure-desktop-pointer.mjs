@@ -58,7 +58,7 @@ try {
     desktop:{ binary:host, state, test:true } })
   const paired = await fetch(`http://127.0.0.1:${appPort}/api/desktop/pair`,{
     method:'POST',
-    headers:{'Content-Type':'application/json','X-Private-Server':'1','Origin':`http://127.0.0.1:${appPort}`},
+    headers:{'Content-Type':'application/json','X-Private-Remote-Control':'1','Origin':`http://127.0.0.1:${appPort}`},
     body:JSON.stringify({ code }),
   })
   assert.equal(paired.status,200)

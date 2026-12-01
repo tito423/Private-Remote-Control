@@ -9,7 +9,7 @@ android {
     compileSdk 36
 
     defaultConfig {
-        applicationId 'app.privateserver.community'
+        applicationId 'app.privateremotecontrol'
         minSdk 26
         targetSdk 34
     }

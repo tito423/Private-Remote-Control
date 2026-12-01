@@ -1,4 +1,4 @@
-Private Server Universal for Windows 10 22H2 / Windows 11 x64
+Private Remote Control for Windows 10 22H2 / Windows 11 x64
 
 Verify the ZIP SHA-256, then extract all the files.
 Sign in to Tailscale and enable MagicDNS, HTTPS certificates and Run Unattended.

@@ -20,8 +20,8 @@ import { startScheduledServer } from './desktop/boot-server.mjs'
 
 const directory = path.dirname(fileURLToPath(import.meta.url))
 const deliverables = new Map([
-  ['/install', { name: 'Private-Server.apk', mime: 'application/vnd.android.package-archive', attachment: true }],
-  ['/preview', { name: 'Private-Server-preview.png', mime: 'image/png', attachment: false }],
+  ['/install', { name: 'Private-Remote-Control.apk', mime: 'application/vnd.android.package-archive', attachment: true }],
+  ['/preview', { name: 'Private-Remote-Control-preview.png', mime: 'image/png', attachment: false }],
 ])
 
 function json(response, data, status = 200, extraHeaders = {}) {
@@ -260,7 +260,7 @@ export async function serve(config, {
             if (error.code === 'ENOENT') return ''
             throw error
           })).trim()
-          if (release && !/^Private Server [0-9]+\.[0-9]+\.[0-9]+\.apk$/.test(release)) {
+          if (release && !/^Private Remote Control [0-9]+\.[0-9]+\.[0-9]+\.apk$/.test(release)) {
             throw new Error('Invalid Android release filename')
           }
           if (release) name = release
@@ -283,7 +283,7 @@ export async function serve(config, {
 
       const allowLegacy = !production && (authPolicy.allowLegacyClients || !authPolicy.requireDeviceKey)
 
-      // Unauthenticated bootstrap endpoints (still require Tailscale identity + X-Private-Server + Origin for POST)
+      // Unauthenticated bootstrap endpoints (still require Tailscale identity + X-Private-Remote-Control + Origin for POST)
       if (url.pathname === '/api/auth/challenge' && (request.method === 'POST' || request.method === 'GET')) {
         if (request.headers['x-private-server'] !== '1' || (!get && request.headers.origin !== origin)) {
           throw failure(403, 'الطلب لازم يطلع من التطبيق.')
@@ -721,7 +721,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     beforeLogon,
     async start() {
       const app = await serve(config, { configPath: filename, beforeLogon, production: true })
-      console.log('Private Server listening on port ' + config.port + (beforeLogon ? ' (before logon)' : ''))
+      console.log('Private Remote Control listening on port ' + config.port + (beforeLogon ? ' (before logon)' : ''))
       return app
     },
   })

@@ -41,10 +41,10 @@ if (!(Test-Path -LiteralPath $passwordFile)) {
 if (!(Test-Path -LiteralPath $store)) {
     Invoke-Step $keytool @('-genkeypair', '-storetype', 'PKCS12', '-keystore', $store, '-storepass:file', $passwordFile,
         '-alias', 'private-server-universal', '-keyalg', 'RSA', '-keysize', '3072', '-validity', '10000',
-        '-dname', 'CN=Private Server Universal Android')
+        '-dname', 'CN=Private Remote Control Android')
 }
 
-$unsigned = Join-Path $env:GRADLE_USER_HOME 'private-server-universal-build\outputs\apk\release\PrivateServer-release-unsigned.apk'
+$unsigned = Join-Path $env:GRADLE_USER_HOME 'private-server-universal-build\outputs\apk\release\PrivateRemoteControl-release-unsigned.apk'
 $aligned = Join-Path $CacheRoot 'android-aligned.apk'
 $signed = Join-Path $CacheRoot 'android-signed.apk'
 Invoke-Step (Join-Path $tools 'zipalign.exe') @('-f', '4', $unsigned, $aligned)
@@ -53,6 +53,6 @@ Invoke-Step (Join-Path $tools 'apksigner.bat') @('sign', '--ks', $store, '--ks-k
     '--v3-signing-enabled', 'true', '--v4-signing-enabled', 'false', '--out', $signed, $aligned)
 Invoke-Step (Join-Path $tools 'apksigner.bat') @('verify', '--verbose', '--print-certs', $signed)
 
-$apk = Join-Path $output 'Private-Server-Android.apk'
+$apk = Join-Path $output 'Private-Remote-Control-Android.apk'
 Copy-Item -LiteralPath $signed -Destination $apk -Force
 Get-FileHash -LiteralPath $apk -Algorithm SHA256

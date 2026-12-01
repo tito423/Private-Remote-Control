@@ -6,12 +6,12 @@
     <string name="ab_repeat_disabled">A-B repeat is off</string>
     <string name="ab_repeat_enabled">A-B repeat is on</string>
     <string name="ab_repeat_short">A-B</string>
-    <string name="about_app">Private Server %1$s · Encrypted Tailscale connection</string>
+    <string name="about_app">Private Remote Control %1$s · Encrypted Tailscale connection</string>
     <string name="acknowledge">OK</string>
     <string name="all">All</string>
     <string name="all_displays">All displays (combined)</string>
-    <string name="app_brand">Private Server</string>
-    <string name="app_name">Private Server</string>
+    <string name="app_brand">Private Remote Control</string>
+    <string name="app_name">Private Remote Control</string>
     <string name="uac_alert_title">Administrator permission requested on the laptop</string>
     <string name="uac_alert_channel">Administrator permission requests</string>
     <string name="uac_alert_open">Open the laptop screen to review the Windows prompt.</string>
@@ -145,7 +145,7 @@
     <string name="destination_phone">To the phone</string>
     <string name="details">Details</string>
     <string name="device">Device</string>
-    <string name="device_pairing_explanation">Pair with a device key. Each request is signed with a key stored on your phone that cannot be copied. Generate a pairing code in the Private Server app on your computer.</string>
+    <string name="device_pairing_explanation">Pair with a device key. Each request is signed with a key stored on your phone that cannot be copied. Generate a pairing code in the Private Remote Control app on your computer.</string>
     <string name="disable_auto_sync">Turn off automatic sync</string>
     <string name="disable_background_playback">Turn off background playback</string>
     <string name="disable_lock_on_exit">Do not lock computer on exit</string>
@@ -553,7 +553,7 @@
     <string name="track_number">Track %1$d</string>
     <string name="transfer_destination_status">%1$s  ·  %2$s</string>
     <string name="transfer_failed">Failed</string>
-    <string name="transfer_notification_channel">Private Server file transfers</string>
+    <string name="transfer_notification_channel">Private Remote Control file transfers</string>
     <string name="transfer_paused">Transfer paused.</string>
     <string name="transfer_row">%1$s %2$s · %3$d%% (%4$s)</string>
     <string name="transfer_running">Running</string>
@@ -687,7 +687,7 @@
     <string name="phone_control_open_settings">Open accessibility settings</string>
     <string name="phone_control_battery">Allow the app to run in the background</string>
     <string name="phone_control_on">Control is on for this phone.</string>
-    <string name="phone_control_off">Control is off. Turn on Private Server in accessibility settings.</string>
+    <string name="phone_control_off">Control is off. Turn on Private Remote Control in accessibility settings.</string>
     <string name="phone_control_description">Relays taps and typing from your paired phone during a screen-sharing session you approve.</string>
     <string name="phone_control_summary">Control this phone from your other phone</string>
     <string name="phone_key_back">Back</string>

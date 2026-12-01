@@ -1,19 +1,19 @@
 ﻿[CmdletBinding()]
 param([ValidateRange(1,65535)][int]$LocalPort = 4872, [ValidateRange(1,65535)][int]$HttpsPort = 10000)
 $ErrorActionPreference = 'Stop'
-$install = Join-Path $env:LOCALAPPDATA 'Private Server Universal'
+$install = Join-Path $env:LOCALAPPDATA 'Private Remote Control'
 $app = Join-Path $install 'app'
 $windows = Join-Path $install 'windows'
 $node = Join-Path $install 'node\node.exe'
-$serverTask = 'Private Server Universal - Windows companion'
-$appTask = 'Private Server Universal - Windows App'
+$serverTask = 'Private Remote Control - Windows companion'
+$appTask = 'Private Remote Control - Windows App'
 
 function Copy-PackageDirectory([string]$source, [string]$destination) {
     & robocopy.exe $source $destination /E /XJ /NFL /NDL /NJH /NJS /NP | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "Could not copy $source" }
 }
 if (!(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'app\server.mjs')) -or
-    !(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'windows\PrivateServer.exe'))) {
+    !(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'windows\PrivateRemoteControl.exe'))) {
     throw 'Extract the entire installer ZIP before running Setup.cmd.'
 }
 foreach ($name in @($appTask, $serverTask)) {
@@ -55,12 +55,12 @@ for ($i = 0; $i -lt 30 -and !$ready; $i++) {
 }
 if (!$ready) { throw 'The server did not start. See app\runtime\server.log in the installation folder.' }
 
-$exe = Join-Path $windows 'PrivateServer.exe'
+$exe = Join-Path $windows 'PrivateRemoteControl.exe'
 $arguments = '--project-dir "' + $app + '"'
 $appAction = New-ScheduledTaskAction -Execute $exe -Argument ('--minimized ' + $arguments) -WorkingDirectory $app
 Register-ScheduledTask -TaskName $appTask -Action $appAction -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
 $programs = [Environment]::GetFolderPath('Programs')
-$shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $programs 'Private Server Universal.lnk'))
+$shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $programs 'Private Remote Control.lnk'))
 $shortcut.TargetPath = $exe
 $shortcut.Arguments = $arguments
 $shortcut.WorkingDirectory = $app

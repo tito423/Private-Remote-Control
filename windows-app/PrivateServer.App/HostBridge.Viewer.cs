@@ -211,9 +211,9 @@ public sealed partial class HostBridge
         RequireRealDirectory(profile);
         string pictures = Path.Combine(profile, "Pictures");
         RequireRealDirectory(pictures);
-        string folder = Path.Combine(pictures, "Private Server");
+        string folder = Path.Combine(pictures, "Private Remote Control");
         RequireRealDirectory(folder);
-        string path = Path.Combine(folder, $"Private Server {DateTime.Now:yyyy-MM-dd HH-mm-ss}-{Guid.NewGuid():N}.png");
+        string path = Path.Combine(folder, $"Private Remote Control {DateTime.Now:yyyy-MM-dd HH-mm-ss}-{Guid.NewGuid():N}.png");
         string partial = path + ".part";
         try
         {
@@ -305,7 +305,7 @@ public sealed partial class HostBridge
         if (!session.Trusted || !session.ClipboardEnabled) throw new InvalidOperationException("File clipboard is disabled.");
         var serverId = GetString(payload, "serverId");
         var ct = session.ConnectionToken;
-        var folder = Path.Combine(Path.GetTempPath(), "Private Server", Guid.NewGuid().ToString("N"));
+        var folder = Path.Combine(Path.GetTempPath(), "Private Remote Control", Guid.NewGuid().ToString("N"));
         RequireRealDirectory(Path.GetDirectoryName(folder)!);
         Directory.CreateDirectory(folder);
         DeviceIdentity.ApplyOwnerOnlyAcl(folder);

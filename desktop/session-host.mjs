@@ -5,8 +5,8 @@ import { createConnection } from 'node:net'
 import path from 'node:path'
 import { PassThrough, Readable } from 'node:stream'
 
-const secretFile = process.env.ProgramData && path.join(process.env.ProgramData, 'PrivateServerUniversal', 'session-host.secret')
-const servicePipe = '\\\\.\\pipe\\PrivateServerUniversalSessionHost'
+const secretFile = process.env.ProgramData && path.join(process.env.ProgramData, 'PrivateRemoteControl', 'session-host.secret')
+const servicePipe = '\\\\.\\pipe\\PrivateRemoteControlSessionHost'
 const alertsPipe = servicePipe + '-alerts'
 
 function makeReader(stream) {

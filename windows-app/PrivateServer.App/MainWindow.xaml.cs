@@ -59,13 +59,13 @@ public partial class MainWindow : Window
     {
         var icon = new System.Windows.Forms.NotifyIcon
         {
-            Text = "Private Server",
+            Text = "Private Remote Control",
             Icon = SystemIcons.Shield,
             Visible = string.IsNullOrEmpty(_options.ScreenshotPath) && string.IsNullOrEmpty(_options.StopBarScreenshotPath),
         };
 
         var menu = new System.Windows.Forms.ContextMenuStrip();
-        menu.Items.Add("فتح Private Server", null, (_, _) => ShowMainWindow());
+        menu.Items.Add("فتح Private Remote Control", null, (_, _) => ShowMainWindow());
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
         menu.Items.Add("خروج كامل", null, (_, _) => ExitApplication());
         icon.ContextMenuStrip = menu;
@@ -122,7 +122,7 @@ public partial class MainWindow : Window
         {
             var userDataDir = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "PrivateServer",
+                "PrivateRemoteControl",
                 "WebView2");
             Directory.CreateDirectory(userDataDir);
             DeviceIdentity.ApplyOwnerOnlyAcl(userDataDir);
@@ -177,7 +177,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            System.Windows.MessageBox.Show($"تعذّر تهيئة واجهة التطبيق:\n{ex.Message}", "Private Server", MessageBoxButton.OK, MessageBoxImage.Error);
+            System.Windows.MessageBox.Show($"تعذّر تهيئة واجهة التطبيق:\n{ex.Message}", "Private Remote Control", MessageBoxButton.OK, MessageBoxImage.Error);
             ExitApplication();
         }
     }

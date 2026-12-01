@@ -201,7 +201,7 @@ public final class UacAlerts extends Service {
                         byte[] data = remote.desktopBytes("GET", "uac-alerts/image?id=" + id, null, 150 * 1024);
                         image = BitmapFactory.decodeByteArray(data, 0, data.length);
                     } catch (Exception unavailable) {
-                        Log.d("PrivateServer", "UAC notification image unavailable.");
+                        Log.d("PrivateRemoteControl", "UAC notification image unavailable.");
                     }
                 }
                 synchronized (this) {
@@ -308,7 +308,7 @@ public final class UacAlerts extends Service {
 
     static void notify(Context context, String tag, int id, Notification notification) {
         try { context.getSystemService(NotificationManager.class).notify(tag, id, notification); }
-        catch (SecurityException revoked) { Log.d("PrivateServer", "UAC notification permission changed."); }
+        catch (SecurityException revoked) { Log.d("PrivateRemoteControl", "UAC notification permission changed."); }
     }
 
     private static void answer(Context context, Intent intent) {
@@ -346,7 +346,7 @@ public final class UacAlerts extends Service {
                 }
             }
         } catch (Exception error) {
-            Log.d("PrivateServer", "UAC reply was not confirmed.");
+            Log.d("PrivateRemoteControl", "UAC reply was not confirmed.");
         } finally {
             if (request != null) request.disconnect();
         }

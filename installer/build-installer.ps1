@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 $project = Split-Path $PSScriptRoot -Parent
 $releases = Join-Path $project 'release-out'
 if (!$WindowsOutput) { $WindowsOutput = Join-Path $releases 'Windows' }
-if (!(Test-Path -LiteralPath (Join-Path $WindowsOutput 'PrivateServer.exe') -PathType Leaf)) {
+if (!(Test-Path -LiteralPath (Join-Path $WindowsOutput 'PrivateRemoteControl.exe') -PathType Leaf)) {
     throw 'Publish the Windows app before packaging the installer.'
 }
 
@@ -30,7 +30,7 @@ foreach ($name in 'setup.ps1', 'initialize.mjs') {
 if (Test-Path -LiteralPath (Join-Path $project 'public')) {
     Copy-Item -LiteralPath (Join-Path $project 'public') -Destination $app -Recurse
 }
-& (Join-Path $project 'desktop\build.ps1') -OutputPath (Join-Path $app 'runtime\desktop\PrivateServerDesktop.exe') | Out-Null
+& (Join-Path $project 'desktop\build.ps1') -OutputPath (Join-Path $app 'runtime\desktop\PrivateRemoteControlDesktop.exe') | Out-Null
 Copy-Item -LiteralPath $WindowsOutput -Destination (Join-Path $staging 'windows') -Recurse
 
 foreach ($name in 'Setup.ps1', 'Setup.cmd', 'Uninstall.ps1', 'Uninstall.cmd', 'Install-Node.ps1', 'README.txt') {
@@ -42,6 +42,6 @@ $lines = Get-ChildItem -LiteralPath $staging -Recurse -File | Where-Object { $_.
             $_.FullName.Substring($staging.Length + 1)
     }
 [IO.File]::WriteAllLines((Join-Path $staging 'SHA256SUMS.txt'), [string[]]$lines, [Text.UTF8Encoding]::new($false))
-$zip = Join-Path $releases 'Private-Server-Windows-Setup.zip'
+$zip = Join-Path $releases 'Private-Remote-Control-Windows-Setup.zip'
 Compress-Archive -Path (Join-Path $staging '*') -DestinationPath $zip -CompressionLevel Optimal -Force
 Get-FileHash -LiteralPath $zip -Algorithm SHA256

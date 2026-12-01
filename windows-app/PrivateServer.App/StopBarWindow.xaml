@@ -10,7 +10,7 @@
         ResizeMode="NoResize"
         SizeToContent="WidthAndHeight"
         FlowDirection="RightToLeft"
-        Title="Private Server — شريط الإيقاف">
+        Title="Private Remote Control — شريط الإيقاف">
     <Border x:Name="RootBorder"
             CornerRadius="16"
             Background="#F2141D17"

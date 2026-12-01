@@ -8,7 +8,7 @@ if (!(Test-Path -LiteralPath $serviceKey)) {
 Assert-InstalledService
 Assert-SessionDirectory $installDirectory $secureProgram
 $project = Split-Path $PSScriptRoot -Parent
-$builtExe = Join-Path $project 'runtime\desktop\PrivateServerDesktop.exe'
+$builtExe = Join-Path $project 'runtime\desktop\PrivateRemoteControlDesktop.exe'
 $hash = (Get-FileHash -LiteralPath $builtExe -Algorithm SHA256).Hash
 $stage = Join-Path $installDirectory ([Guid]::NewGuid().ToString('N') + '.tmp')
 $backup = $stage + '.previous'
