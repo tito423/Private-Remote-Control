@@ -875,7 +875,7 @@
             <div class="row-item">
               <div>
                 <div class="row-title">${esc(t('serverTaskLabel'))}</div>
-                <div class="row-sub ltr">Private Server Public - Windows companion (${esc(state.startup?.serverTaskState || 'Unknown')})</div>
+                <div class="row-sub ltr">Private Server Universal - Windows companion (${esc(state.startup?.serverTaskState || 'Unknown')})</div>
               </div>
               <span class="pill ${state.startup?.serverTaskEnabled ? 'lime' : ''}">${state.startup?.serverTaskEnabled ? 'Enabled' : 'Manual'}</span>
             </div>
@@ -883,7 +883,7 @@
             <div class="row-item">
               <div>
                 <div class="row-title">${esc(t('appAutoStartLabel'))}</div>
-                <div class="row-sub ltr">Private Server Public - Windows App</div>
+                <div class="row-sub ltr">Private Server Universal - Windows App</div>
               </div>
               <button class="btn sm ${state.startup?.appAutoStartEnabled ? 'primary' : ''}" id="btnToggleAppAutoStart" type="button">
                 ${state.startup?.appAutoStartEnabled ? 'ON' : 'OFF'}
@@ -1083,6 +1083,7 @@
         ${btn('viewerViewOnly', t('viewOnly'), state.viewerOwnerViewOnly || (state.viewerOpen && !state.viewerConnected), state.viewerViewOnly)}
         ${[2, 4, 1, 8].map((bit, i) => btn(`viewerMod${bit}`, ['Ctrl', 'Alt', 'Shift', 'Win'][i], !canControl, !!(state.viewerMods & bit))).join('')}
         ${btn('viewerAltTab', 'Alt+Tab', !canControl)}
+        ${btn('viewerSas', 'Ctrl+Alt+Del', !trustedControl)}
         ${btn('viewerLockNow', 'Win+L', !trustedControl)}
         ${btn('viewerClipboard', t('clipboard'), !state.viewerConnected || !state.viewerTrusted, state.viewerClipboard)}
         ${btn('viewerAudio', t('viewerAudio'), !state.viewerConnected, state.viewerAudio)}
@@ -1178,6 +1179,7 @@
       byId('remoteKeyboard').focus({ preventScroll: true });
     };
     click('viewerAltTab', () => sendRemoteInput([{ op: 'key', key: 9, mod: 4 }]));
+    control('viewerSas', 'sas', () => ({}));
     control('viewerLockNow', 'lockNow', () => ({}));
     control('viewerClipboard', 'clipboard', () => ({ enabled: !state.viewerClipboard }), (result) => {
       state.viewerClipboard = result.clipboardEnabled;
@@ -1516,7 +1518,11 @@
         if (state.viewerTrusted) viewerRpc('client.desktopControl', { op: 'lockNow' }).catch(viewerError);
         return;
       }
-      if (key === 46 && (mod & 6) === 6) return;
+      if (key === 46 && (mod & 6) === 6) {
+        event.preventDefault();
+        if (state.viewerTrusted && !state.viewerViewOnly) viewerRpc('client.desktopControl', { op: 'sas' }).catch(viewerError);
+        return;
+      }
       if (event.key.length === 1 && !(mod & 14) && !state.viewerMods && !/^Numpad/.test(event.code)) return;
       if (!key || event.key === 'Dead' || event.key === 'Process') return;
       event.preventDefault();

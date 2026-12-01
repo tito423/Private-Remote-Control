@@ -2,11 +2,7 @@
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/phone_control_description"
     android:summary="@string/phone_control_summary"
-    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
-    android:packageNames="com.android.systemui,com.android.permissioncontroller,com.google.android.permissioncontroller"
     android:accessibilityFeedbackType="feedbackGeneric"
     android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows"
-    android:notificationTimeout="100"
     android:canRetrieveWindowContent="true"
-    android:canPerformGestures="true"
-    android:canTakeScreenshot="true" />
+    android:canPerformGestures="true" />

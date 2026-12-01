@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    android:versionCode="14" android:versionName="1.1.12">
+    android:versionCode="15" android:versionName="2.0.0">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -58,10 +58,12 @@
             </intent-filter>
         </service>
         <service android:name=".Transfers" android:exported="false" android:foregroundServiceType="dataSync" />
-        <service android:name=".LaptopAlerts" android:exported="false" android:foregroundServiceType="specialUse">
+        <service android:name=".UacAlerts" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Owner-enabled monitoring for their paired computer's administrator consent prompts over the private network" />
         </service>
+        <receiver android:name=".UacAlerts$AnswerReceiver" android:exported="false" />
+        <activity android:name=".UacAlerts$ConfirmAnswer" android:exported="false" android:excludeFromRecents="true" />
         <receiver android:name=".TailnetAlerts$DecisionReceiver" android:exported="false" />
         <activity android:name=".TailnetAlerts$ConfirmSign" android:exported="false"
             android:excludeFromRecents="true" />

@@ -11,7 +11,7 @@
     <string name="all">الكل</string>
     <string name="all_displays">كل الشاشات معًا (عرض موحّد)</string>
     <string name="app_brand">Private Server</string>
-    <string name="app_name">Private Server 1.1.12</string>
+    <string name="app_name">Private Server</string>
     <string name="uac_alert_title">طلب صلاحية مسؤول على اللاب</string>
     <string name="uac_alert_channel">طلبات صلاحية المسؤول</string>
     <string name="uac_alert_open">افتح شاشة اللاب عشان تشوف طلب ويندوز.</string>
@@ -662,7 +662,7 @@
     <string name="phone_relay_pair_first">اقرن الموبايل باللابتوب وافتحه من عنوان تيل سكيل.</string>
     <string name="phone_host_title">مشاركة شاشة الموبايل</string>
     <string name="phone_host_settings_hint">خلّي موبايل مقترن يطلب يشوف الشاشة.</string>
-    <string name="phone_host_disclosure">لما تفعّل المشاركة، الموبايلات المقترنة بنفس اللابتوب هتقدر تطلب تشوف شاشتك. الطلب بيستنى موافقتك هنا، إلا لو الموبايل ده موثوق والتحكم شغّال. اضغط إيقاف عشان تنهي المشاركة.</string>
+    <string name="phone_host_disclosure">الموبايلات المقترنة بنفس اللابتوب تقدر تطلب تشوف شاشتك. افتح الطلب ووافق بنفسك في رسالة أندرويد في كل جلسة. اضغط إيقاف عشان تنهي المشاركة.</string>
     <string name="phone_host_off">المشاركة مقفولة.</string>
     <string name="phone_host_enable">السماح بطلبات المشاركة</string>
     <string name="phone_host_connecting">بنوصّل بالسيرفر…</string>
@@ -682,15 +682,13 @@
     <string name="phone_view_locked">شاشة الموبايل التاني اتقفلت أو طفت. المشاركة انتهت.</string>
     <string name="phone_view_busy">الموبايل التاني مشغول بمشاركة شاشة.</string>
     <string name="phone_view_denied">الطلب اترفض أو مهلة الموافقة خلصت. اتأكد إن الموبايلين مقترنين بنفس اللابتوب.</string>
-    <string name="phone_host_approve_trust">موافق ودايماً للموبايل ده</string>
     <string name="phone_control_title">التحكم في الموبايل ده</string>
-    <string name="phone_control_disclosure">لو شغّلته، الموبايل التاني بتاعك المقترن بنفس اللابتوب يقدر يشوف الشاشة ويدوس ويكتب ويرجع ويفتح الرئيسية، حتى لو مفيش حد ماسك الموبايل ده. التطبيق بيستخدم خدمة إمكانية الوصول عشان يصوّر الشاشة وينفّذ اللمس، وعشان يدوس «ابدأ الآن» في رسالة تسجيل الشاشة لتطبيقنا بس ولطلب من جهاز إنت وثّقته. الإشعار وزر الإيقاف بيفضلوا ظاهرين طول الوقت. التطبيق مش بيقرأ ولا بيحفظ أي كلمة سر.</string>
+    <string name="phone_control_disclosure">إمكانية الوصول بتنقل اللمس والكتابة وأزرار الرجوع والرئيسية من الموبايل المقترن أثناء جلسة إنت وافقت عليها. كل جلسة لازم تبدأ بموافقتك في رسالة مشاركة الشاشة من أندرويد. زر إيقاف المشاركة موجود في الإشعار.</string>
     <string name="phone_control_open_settings">افتح إعدادات إمكانية الوصول</string>
     <string name="phone_control_battery">اسمح للتطبيق يشتغل في الخلفية</string>
-    <string name="phone_control_forget">انسَ الموبايلات الموثوقة</string>
     <string name="phone_control_on">التحكم شغّال على الموبايل ده.</string>
     <string name="phone_control_off">التحكم مقفول. شغّل «برايفت سيرفر» من إعدادات إمكانية الوصول.</string>
-    <string name="phone_control_description">بيخلّي موبايلك التاني المقترن يشوف شاشة الموبايل ده ويتحكم فيه عن طريق اللابتوب بتاعك. مش بيجمع بيانات ومش بيقرأ كلمات السر.</string>
+    <string name="phone_control_description">ينقل اللمس والكتابة من الموبايل المقترن أثناء جلسة مشاركة وافقت عليها.</string>
     <string name="phone_control_summary">التحكم في الموبايل ده من موبايلك التاني</string>
     <string name="phone_key_back">رجوع</string>
     <string name="phone_key_home">الرئيسية</string>

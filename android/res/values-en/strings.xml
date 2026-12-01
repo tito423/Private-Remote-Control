@@ -11,7 +11,7 @@
     <string name="all">All</string>
     <string name="all_displays">All displays (combined)</string>
     <string name="app_brand">Private Server</string>
-    <string name="app_name">Private Server 1.1.12</string>
+    <string name="app_name">Private Server</string>
     <string name="uac_alert_title">Administrator permission requested on the laptop</string>
     <string name="uac_alert_channel">Administrator permission requests</string>
     <string name="uac_alert_open">Open the laptop screen to review the Windows prompt.</string>
@@ -662,7 +662,7 @@
     <string name="phone_relay_pair_first">Pair this phone with the laptop and use its Tailscale address.</string>
     <string name="phone_host_title">Share this phone’s screen</string>
     <string name="phone_host_settings_hint">Let another paired phone ask to see your screen.</string>
-    <string name="phone_host_disclosure">Paired phones on the same laptop can ask to see your screen after you turn sharing on. Each request waits for your approval here, unless that phone is trusted and control is on. Tap Stop to end sharing.</string>
+    <string name="phone_host_disclosure">Phones paired with the same laptop can request to see your screen. Open the request and approve the Android screen-sharing prompt yourself for each session. Tap Stop to end sharing.</string>
     <string name="phone_host_off">Sharing is off.</string>
     <string name="phone_host_enable">Allow sharing requests</string>
     <string name="phone_host_connecting">Connecting to the server…</string>
@@ -682,15 +682,13 @@
     <string name="phone_view_locked">The other phone’s screen locked or turned off. Sharing ended.</string>
     <string name="phone_view_busy">The other phone is busy sharing its screen.</string>
     <string name="phone_view_denied">The request was refused or approval timed out. Check that both phones are paired with the same laptop.</string>
-    <string name="phone_host_approve_trust">Approve and always allow this phone</string>
     <string name="phone_control_title">Control this phone</string>
-    <string name="phone_control_disclosure">When on, your other phone paired with the same laptop can see this screen, tap, type, go Back and Home, even when nobody is holding this phone. The app uses an accessibility service to capture the screen and perform touches, and to press «Start now» on the screen-recording prompt for this app only, and only for a device you trusted. The notification and the Stop button stay visible the whole time. The app never reads or stores passwords.</string>
+    <string name="phone_control_disclosure">Accessibility relays taps, typing, Back and Home from the paired phone during a session you approve. Each session starts only after you accept the Android screen-sharing prompt. The notification has a Stop button.</string>
     <string name="phone_control_open_settings">Open accessibility settings</string>
     <string name="phone_control_battery">Allow the app to run in the background</string>
-    <string name="phone_control_forget">Forget trusted phones</string>
     <string name="phone_control_on">Control is on for this phone.</string>
     <string name="phone_control_off">Control is off. Turn on Private Server in accessibility settings.</string>
-    <string name="phone_control_description">Lets your other paired phone see and control this phone through your laptop. It does not collect data and does not read passwords.</string>
+    <string name="phone_control_description">Relays taps and typing from your paired phone during a screen-sharing session you approve.</string>
     <string name="phone_control_summary">Control this phone from your other phone</string>
     <string name="phone_key_back">Back</string>
     <string name="phone_key_home">Home</string>

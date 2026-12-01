@@ -330,6 +330,7 @@ test('clipboard contents are never logged to audit or session history', async (t
     state: base,
     auth,
     audit,
+    testMode: true,
   })
   const secretMarker = 'TOP_SECRET_CLIPBOARD_MARKER_99887766_سري'
   await assert.rejects(desktop.clipboardSet(device, { kind: 'text', text: secretMarker }), (e) => e.status === 409)
@@ -467,13 +468,13 @@ test('multi-monitor (-1 all), special keys, audio PCM stream, screenshot PNG, co
   assert.deepEqual(cleanEvents(keyEvents), keyEvents)
   assert.equal((await client.signedFetch('POST', '/api/desktop/input', { session: sessionId, events: keyEvents })).status, 200)
 
-  // Live control operations: monitor switch, quality+fps, privacy, lockOnEnd, lockNow, chat, restart
+  // Live control operations: monitor switch, quality+fps, privacy, lockOnEnd, lockNow, sas, chat, restart
   assert.equal((await client.signedFetch('POST', '/api/desktop/control', { session: sessionId, op: 'monitor', monitor: 1 })).status, 200)
   assert.equal((await client.signedFetch('POST', '/api/desktop/control', { session: sessionId, op: 'quality', quality: 2, fps: 24 })).status, 200)
   assert.equal((await client.signedFetch('POST', '/api/desktop/control', { session: sessionId, op: 'privacy', enabled: true })).status, 200)
   assert.equal((await client.signedFetch('POST', '/api/desktop/control', { session: sessionId, op: 'lockOnEnd', enabled: true })).status, 200)
   assert.equal((await client.signedFetch('POST', '/api/desktop/control', { session: sessionId, op: 'lockNow' })).status, 200)
-  assert.equal((await client.signedFetch('POST', '/api/desktop/control', { session: sessionId, op: 'sas' })).status, 400)
+  assert.equal((await client.signedFetch('POST', '/api/desktop/control', { session: sessionId, op: 'sas' })).status, 200)
   assert.equal((await client.signedFetch('POST', '/api/desktop/control', { session: sessionId, op: 'chat', text: 'أهلاً من الموبايل' })).status, 200)
   // Restart requires explicit confirm:true
   assert.equal((await client.signedFetch('POST', '/api/desktop/control', { session: sessionId, op: 'restart', confirm: false })).status, 400)
@@ -505,7 +506,7 @@ test('multi-monitor (-1 all), special keys, audio PCM stream, screenshot PNG, co
   const logged = await fs.readFile(inputLog, 'utf8')
   assert.match(logged, /"control":"monitor"/)
   assert.match(logged, /"control":"privacy"/)
-  assert.doesNotMatch(logged, /"control":"sas"/)
+  assert.match(logged, /"control":"sas"/)
   assert.match(logged, /"control":"chat"/)
   assert.match(logged, /السلام عليكم/)
 
@@ -529,22 +530,22 @@ test('session status waits for the curtain and records the laptop Stop before st
   const base = await fs.mkdtemp(path.join(os.tmpdir(), 'private-server-laptop-stop-'))
   t.after(() => fs.rm(base, { recursive: true, force: true }).catch(() => {}))
   const lockMarker = path.join(base, 'locked')
-  const stopMarker = path.join(base, 'local-stop')
   const helper = [
     "const { createInterface } = require('node:readline')",
     "const args = process.argv.slice(1)",
-    "if (args[2] === 'lock') { require('node:fs').writeFileSync(args[0], 'locked'); process.exit(0) }",
+    "if (args[1] === 'lock') { require('node:fs').writeFileSync(args[0], 'locked'); process.exit(0) }",
     "process.stdout.write(Buffer.alloc(4))",
     "createInterface({ input: process.stdin }).on('line', line => {",
     "  const message = JSON.parse(line)",
     "  if (message.control === 'privacy') process.stderr.write(message.enabled ? 'PS_PRIVACY_ON\\n' : 'PS_PRIVACY_OFF\\n')",
+    "  if (message.control === 'sas') process.exit(6)",
     "})",
-    "setInterval(() => { if (require('node:fs').existsSync(args[1])) process.exit(6) }, 15)",
   ].join('\n')
   const desktop = makeDesktop({
     binary: process.execPath,
-    args: ['--eval', helper, '--', lockMarker, stopMarker],
+    args: ['--eval', helper, '--', lockMarker],
     auth: { getDeviceById: async () => device },
+    testMode: true,
   })
   await desktop.getSessionHistory()
   const response = new PassThrough()
@@ -562,7 +563,7 @@ test('session status waits for the curtain and records the laptop Stop before st
     assert.equal(desktop.listSessions().sessions[0].privacyActive, true)
 
     const stopped = once(response, 'end')
-    await fs.writeFile(stopMarker, '')
+    await desktop.control(device, { session, op: 'sas' })
     await stopped
     const { history } = await desktop.getSessionHistory()
     assert.equal(history.find(item => item.id === session).reason, 'local-stopped')
@@ -571,7 +572,6 @@ test('session status waits for the curtain and records the laptop Stop before st
     await stream
   }
 
-  await fs.unlink(stopMarker)
   const forced = new PassThrough()
   forced.writeHead = () => forced
   forced.resume()

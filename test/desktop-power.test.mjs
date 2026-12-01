@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { watchWindowsSignInPower } from '../desktop/desktop.mjs'
 
-const windows = { host: [100, 64, 0, 1].join('.'), port: 33489 }
+const windows = { host: '100.64.0.1', port: 33489 }
 
 async function until(read, expected) {
   const deadline = Date.now() + 5000
@@ -37,10 +37,10 @@ test('Windows sign-in power monitor gets only the configured endpoint and stops 
     if (error.code !== 'ENOENT') throw error
     return ''
   })
-  await until(read, 'rdp-power ' + windows.host + ' 33489')
+  await until(read, 'rdp-power 100.64.0.1 33489')
   stop()
   stop()
-  await until(read, 'rdp-power ' + windows.host + ' 33489 stopped')
+  await until(read, 'rdp-power 100.64.0.1 33489 stopped')
 })
 
 test('Windows sign-in power monitor rejects unsafe endpoints and reports helper failure', async (t) => {

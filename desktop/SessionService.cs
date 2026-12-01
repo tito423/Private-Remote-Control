@@ -1,0 +1,847 @@
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Cryptography;
+using System.Security.Principal;
+using System.ServiceProcess;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using Microsoft.Win32.SafeHandles;
+
+internal sealed class SessionService : ServiceBase
+{
+    internal const string Name = "PrivateServerUniversalSessionHost";
+    private const string RelayPrefix = Name + "-";
+    private static readonly SecurityIdentifier SystemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+    private static readonly SecurityIdentifier AdministratorsSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+    private static readonly string InstallDirectory =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "PrivateServerUniversal", "SessionHost");
+    private static readonly string SecretDirectory =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "PrivateServerUniversal");
+    private static readonly string SecretPath = Path.Combine(SecretDirectory, "session-host.secret");
+
+    private readonly SecurityIdentifier owner;
+    private readonly CancellationTokenSource stopping = new CancellationTokenSource();
+    private NamedPipeServerStream listener;
+    private NamedPipeServerStream alertListener;
+    private Task listening;
+    private Task listeningForAlerts;
+    private UacMonitor uacMonitor;
+    private byte[] secret;
+
+    private SessionService(SecurityIdentifier owner)
+    {
+        this.owner = owner;
+        ServiceName = Name;
+        CanStop = true;
+    }
+
+    internal static int Run(string ownerSid)
+    {
+        if (!IsSystem() || !String.Equals(CurrentExecutable(),
+            Path.Combine(InstallDirectory, "PrivateServerDesktop.exe"), StringComparison.OrdinalIgnoreCase))
+            return 4;
+
+        var sid = new SecurityIdentifier(ownerSid);
+        if (!sid.IsAccountSid()) return 4;
+        using (var service = new SessionService(sid)) ServiceBase.Run(service);
+        return 0;
+    }
+
+    private static bool IsSystem()
+    {
+        using (var identity = WindowsIdentity.GetCurrent()) return identity.IsSystem;
+    }
+
+    internal static bool IsSystemProcess(Process process)
+    {
+        SafeFileHandle token;
+        if (!OpenProcessToken(process.Handle, 8, out token))
+        {
+            if (token != null) token.Dispose();
+            return false;
+        }
+        using (token)
+        using (var identity = new WindowsIdentity(token.DangerousGetHandle()))
+            return identity.IsSystem;
+    }
+
+    private static string CurrentExecutable()
+    {
+        using (var current = Process.GetCurrentProcess()) return current.MainModule.FileName;
+    }
+
+    protected override void OnStart(string[] args)
+    {
+        // Keep the single, first pipe instance open across requests.
+        listener = CreateLocalPipe(Name, owner);
+        try
+        {
+            alertListener = CreateLocalPipe(Name + "-alerts", owner);
+            secret = RandomBytes(32);
+            WriteSecret();
+            uacMonitor = new UacMonitor(session => IsConsoleUnlocked(session) && IsOwnerSession(session),
+                message => Log(message, EventLogEntryType.Warning), CaptureUac);
+            listening = Listen(listener, Serve);
+            listeningForAlerts = Listen(alertListener, ServeAlerts);
+        }
+        catch
+        {
+            if (uacMonitor != null) uacMonitor.Dispose();
+            if (alertListener != null) alertListener.Dispose();
+            listener.Dispose();
+            throw;
+        }
+    }
+
+    protected override void OnStop()
+    {
+        stopping.Cancel(); // also cancels an active relay and closes its job
+        try { Task.WaitAll(new[] { listening, listeningForAlerts }, TimeSpan.FromSeconds(4)); } catch (AggregateException) { }
+        alertListener.Dispose();
+        listener.Dispose();
+        uacMonitor.Dispose();
+        File.Delete(SecretPath);
+    }
+
+    private void WriteSecret()
+    {
+        var directory = new DirectoryInfo(SecretDirectory);
+        var access = directory.GetAccessControl();
+        var directoryOwner = access.GetOwner(typeof(SecurityIdentifier));
+        if ((directory.Attributes & FileAttributes.ReparsePoint) != 0 || !access.AreAccessRulesProtected ||
+            (!SystemSid.Equals(directoryOwner) && !AdministratorsSid.Equals(directoryOwner)))
+            throw new InvalidOperationException("Invalid session secret directory");
+        var rules = access.GetAccessRules(true, true, typeof(SecurityIdentifier));
+        foreach (FileSystemAccessRule rule in rules)
+        {
+            var sid = rule.IdentityReference;
+            var expected = sid.Equals(owner) ? FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize :
+                sid.Equals(SystemSid) || sid.Equals(AdministratorsSid) ? FileSystemRights.FullControl : 0;
+            if (expected == 0 || rule.FileSystemRights != expected || rule.AccessControlType != AccessControlType.Allow)
+                throw new InvalidOperationException("Invalid session secret directory ACL");
+        }
+        if (rules.Count != 3) throw new InvalidOperationException("Missing session secret directory ACL");
+
+        var fileSecurity = new FileSecurity();
+        fileSecurity.SetOwner(SystemSid);
+        fileSecurity.SetAccessRuleProtection(true, false);
+        fileSecurity.AddAccessRule(new FileSystemAccessRule(SystemSid, FileSystemRights.FullControl, AccessControlType.Allow));
+        fileSecurity.AddAccessRule(new FileSystemAccessRule(owner, FileSystemRights.Read, AccessControlType.Allow));
+
+        File.Delete(SecretPath);
+        using (var file = new FileStream(SecretPath, FileMode.CreateNew, FileSystemRights.Write, FileShare.Read, 4096, FileOptions.None, fileSecurity))
+        {
+            byte[] bytes = Encoding.ASCII.GetBytes(Hex(secret));
+            file.Write(bytes, 0, bytes.Length);
+        }
+    }
+
+    private async Task Listen(NamedPipeServerStream pipe, Func<NamedPipeServerStream, Task> serve)
+    {
+        while (!stopping.IsCancellationRequested)
+        {
+            bool failed = false;
+            try
+            {
+                await pipe.WaitForConnectionAsync(stopping.Token).ConfigureAwait(false);
+                await serve(pipe).ConfigureAwait(false);
+            }
+            catch (Exception error)
+            {
+                if (!stopping.IsCancellationRequested)
+                {
+                    var native = error as Win32Exception;
+                    LogThrottled("Session helper failed: " + error.GetType().Name +
+                        (native == null ? "" : " (Win32 " + native.NativeErrorCode + ")"));
+                    failed = true;
+                }
+            }
+            finally
+            {
+                // A client that closed first leaves the pipe Broken (IsConnected == false);
+                // it must still be disconnected, or every later wait fails at once.
+                if (!stopping.IsCancellationRequested)
+                {
+                    try { pipe.Disconnect(); }
+                    catch (InvalidOperationException) { }
+                    catch (IOException) { }
+                }
+            }
+            // Never spin: a pipe error must not turn into a tight loop.
+            if (failed)
+            {
+                try { await Task.Delay(250, stopping.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) { }
+            }
+        }
+    }
+
+    private readonly object logGate = new object();
+    private DateTime logWindow = DateTime.MinValue;
+    private int logCount;
+
+    // At most 10 warnings a minute, whatever goes wrong.
+    private void LogThrottled(string message)
+    {
+        lock (logGate)
+        {
+            var now = DateTime.UtcNow;
+            if (now - logWindow > TimeSpan.FromMinutes(1)) { logWindow = now; logCount = 0; }
+            if (++logCount > 10) return;
+        }
+        Log(message, EventLogEntryType.Warning);
+    }
+
+    private async Task Serve(NamedPipeServerStream client)
+    {
+        using (var startup = CancellationTokenSource.CreateLinkedTokenSource(stopping.Token))
+        using (startup.Token.Register(() => CancelIoEx(client.SafePipeHandle, IntPtr.Zero)))
+        {
+            startup.CancelAfter(2800);
+            string header = await AuthenticatePipe(client, startup.Token).ConfigureAwait(false);
+            Request request;
+            if (header == null || !Request.TryParse(header, secret, out request))
+            {
+                Log("Refused a session request (bad header or secret).", EventLogEntryType.Warning);
+                return;
+            }
+
+            uint session = WTSGetActiveConsoleSessionId();
+            int consoleState = ConsoleState(session);
+            ConsoleUser consoleUser = session == UInt32.MaxValue || session == 0 ? ConsoleUser.Unknown : GetConsoleUser(session);
+            RelayMode mode = SelectRelayMode(consoleState, consoleUser, request.FullDesktop);
+            if (mode == RelayMode.Refused)
+            {
+                LogThrottled("Desktop session refused: console state=" + consoleState + ", user=" + consoleUser + ".");
+                await WriteResponse(client, new byte[] { 3 }, startup.Token).ConfigureAwait(false);
+                return;
+            }
+
+            bool signIn = mode == RelayMode.SignIn;
+            string pipeName = RelayPrefix + Hex(RandomBytes(16));
+            uint pid;
+            using (var job = StartHelper("relay", pipeName, null, session, out pid, signIn))
+            using (var helper = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut,
+                PipeOptions.Asynchronous, TokenImpersonationLevel.Anonymous))
+            {
+                await ConnectHelper(helper, pid, startup.Token).ConfigureAwait(false);
+
+                byte[] options = { (byte)(request.Monitor + 1), (byte)request.Quality,
+                    (byte)(request.LocalCursor ? 1 : 0), (byte)(request.ProtoV2 ? 1 : 0),
+                    (byte)(request.ExternalStopBar ? 1 : 0), (byte)mode };
+                await helper.WriteAsync(options, 0, options.Length, startup.Token).ConfigureAwait(false);
+                var ready = new byte[1];
+                using (startup.Token.Register(() => CancelIoEx(helper.SafePipeHandle, IntPtr.Zero)))
+                {
+                    if (!await ReadExactly(helper, ready, startup.Token).ConfigureAwait(false))
+                    {
+                        LogThrottled("Secure helper closed before it was ready.");
+                        await WriteResponse(client, new byte[] { 5 }, startup.Token).ConfigureAwait(false);
+                        return;
+                    }
+                    if (ready[0] != 1)
+                    {
+                        if (ready[0] != 2) LogThrottled("Secure helper could not open the input desktop.");
+                        await WriteResponse(client, new byte[] { ready[0] == 2 ? (byte)2 : (byte)5 }, startup.Token).ConfigureAwait(false);
+                        return;
+                    }
+                }
+
+                await client.WriteAsync(new byte[] { signIn ? (byte)4 : ready[0] }, 0, 1, startup.Token).ConfigureAwait(false);
+                startup.CancelAfter(Timeout.Infinite);
+                Log(signIn ? "Pre-logon desktop session started." : "Secure desktop session started.", EventLogEntryType.Information);
+                try
+                {
+                    using (var relay = CancellationTokenSource.CreateLinkedTokenSource(stopping.Token))
+                    using (relay.Token.Register(() => CancelIoEx(client.SafePipeHandle, IntPtr.Zero)))
+                    using (relay.Token.Register(() => CancelIoEx(helper.SafePipeHandle, IntPtr.Zero)))
+                    {
+                        Task input = client.CopyToAsync(helper, 4096, relay.Token);
+                        Task output = helper.CopyToAsync(client, 65536, relay.Token);
+                        // End the request on EOF or failure in either direction, including service stop.
+                        await Task.WhenAny(input, output).ConfigureAwait(false);
+                        relay.Cancel();
+                        try { await Task.WhenAll(input, output).ConfigureAwait(false); }
+                        catch (IOException) { }
+                        catch (OperationCanceledException) { }
+                    }
+                }
+                finally
+                {
+                    Log(signIn ? "Pre-logon desktop session ended." : "Secure desktop session ended.", EventLogEntryType.Information);
+                }
+            }
+        }
+    }
+
+    private async Task ServeAlerts(NamedPipeServerStream client)
+    {
+        using (var request = CancellationTokenSource.CreateLinkedTokenSource(stopping.Token))
+        using (request.Token.Register(() => CancelIoEx(client.SafePipeHandle, IntPtr.Zero)))
+        {
+            request.CancelAfter(4200);
+            string header = await AuthenticatePipe(client, request.Token).ConfigureAwait(false);
+            if (header == null) return;
+            if (Request.MatchesSecret(header, secret))
+            {
+                var snapshot = Encoding.UTF8.GetBytes(uacMonitor.Snapshot());
+                await WriteResponse(client, WithLength(snapshot), request.Token).ConfigureAwait(false);
+                return;
+            }
+            string id, answer;
+            if (!TryParseUacAnswer(header, secret, out id, out answer))
+            {
+                LogThrottled("Refused an invalid UAC answer request.");
+                return;
+            }
+            byte result = 0;
+            try
+            {
+                uint pid, session;
+                long created, window;
+                result = uacMonitor.BeginAnswer(id, out pid, out session, out created, out window);
+                if (result == 1)
+                {
+                    result = 0;
+                    var payload = await RunUacHelper("uac-answer", answer, pid, session, created, window,
+                        request.Token).ConfigureAwait(false);
+                    if (payload.Length == 1 && payload[0] <= 2) result = payload[0];
+                }
+            }
+            catch (Win32Exception) { }
+            catch (IOException) { }
+            catch (OperationCanceledException) { }
+            finally
+            {
+                Log("UAC answer: " + id + " " + answer + " " + (result == 1 ? "ok" : result == 2 ? "closed" : "failed"),
+                    EventLogEntryType.Information);
+            }
+            await WriteResponse(client, new[] { result }, request.Token).ConfigureAwait(false);
+        }
+    }
+
+    internal static bool TryParseUacAnswer(string line, byte[] secret, out string id, out string answer)
+    {
+        id = answer = null;
+        var parts = line.Split(' ');
+        if (parts.Length != 4 || parts[1] != "answer" || !Request.MatchesSecret(parts[0], secret) ||
+            parts[2].Length != 32 || !IsLowerHex(parts[2]) || (parts[3] != "yes" && parts[3] != "no")) return false;
+        id = parts[2];
+        answer = parts[3];
+        return true;
+    }
+
+    private async Task<UacPrompt.Snapshot> CaptureUac(uint pid, uint session, long created)
+    {
+        var payload = await RunUacHelper("uac-snap", null, pid, session, created, 0, stopping.Token).ConfigureAwait(false);
+        return payload.Length == 0 ? null : new JavaScriptSerializer().Deserialize<UacPrompt.Snapshot>(Encoding.UTF8.GetString(payload));
+    }
+
+    private static async Task ConnectHelper(NamedPipeClientStream helper, uint pid, CancellationToken cancel)
+    {
+        // Short attempts give cancellation a chance even during process startup.
+        while (!helper.IsConnected)
+        {
+            cancel.ThrowIfCancellationRequested();
+            try { helper.Connect(50); }
+            catch (System.TimeoutException) { }
+            if (!helper.IsConnected) await Task.Delay(20, cancel).ConfigureAwait(false);
+        }
+        uint server;
+        if (!GetNamedPipeServerProcessId(helper.SafePipeHandle, out server) || server != pid)
+            throw new InvalidOperationException("Unexpected helper pipe server");
+    }
+
+    private static async Task<byte[]> RunUacHelper(string mode, string answer, uint pid, uint session, long created,
+        long window, CancellationToken cancel)
+    {
+        using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancel))
+        {
+            deadline.CancelAfter(2800);
+            string pipeName = RelayPrefix + Hex(RandomBytes(16));
+            uint helperPid;
+            using (var job = StartHelper(mode, pipeName, answer, session, out helperPid))
+            using (var helper = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut,
+                PipeOptions.Asynchronous, TokenImpersonationLevel.Anonymous))
+            {
+                await ConnectHelper(helper, helperPid, deadline.Token).ConfigureAwait(false);
+                using (deadline.Token.Register(() => CancelIoEx(helper.SafePipeHandle, IntPtr.Zero)))
+                {
+                    var options = new byte[20];
+                    Buffer.BlockCopy(BitConverter.GetBytes(pid), 0, options, 0, 4);
+                    Buffer.BlockCopy(BitConverter.GetBytes(created), 0, options, 4, 8);
+                    Buffer.BlockCopy(BitConverter.GetBytes(window), 0, options, 12, 8);
+                    await helper.WriteAsync(options, 0, options.Length, deadline.Token).ConfigureAwait(false);
+                    var header = new byte[4];
+                    if (!await ReadExactly(helper, header, deadline.Token).ConfigureAwait(false)) return new byte[0];
+                    int size = System.Net.IPAddress.NetworkToHostOrder(BitConverter.ToInt32(header, 0));
+                    if (size < 0 || size > UacPrompt.MaxPacket) return new byte[0];
+                    var payload = new byte[size];
+                    return await ReadExactly(helper, payload, deadline.Token).ConfigureAwait(false) ? payload : new byte[0];
+                }
+            }
+        }
+    }
+
+    private static byte[] WithLength(byte[] payload)
+    {
+        byte[] packet = new byte[4 + payload.Length];
+        Buffer.BlockCopy(BitConverter.GetBytes(System.Net.IPAddress.HostToNetworkOrder(payload.Length)), 0, packet, 0, 4);
+        Buffer.BlockCopy(payload, 0, packet, 4, payload.Length);
+        return packet;
+    }
+
+    private async Task<string> AuthenticatePipe(NamedPipeServerStream client, CancellationToken cancel)
+    {
+        // Prove the fixed pipe's identity before the client reveals the per-service secret.
+        var nonce = new byte[32];
+        if (!await ReadExactly(client, nonce, cancel).ConfigureAwait(false)) return null;
+        byte[] proof;
+        using (var hmac = new HMACSHA256(secret)) proof = hmac.ComputeHash(nonce);
+        await client.WriteAsync(proof, 0, proof.Length, cancel).ConfigureAwait(false);
+        return await ReadHeader(client, cancel).ConfigureAwait(false);
+    }
+
+    private static async Task WriteResponse(NamedPipeServerStream client, byte[] bytes, CancellationToken cancel)
+    {
+        await client.WriteAsync(bytes, 0, bytes.Length, cancel).ConfigureAwait(false);
+        // Disconnect discards unread bytes. The client closes after reading the response.
+        await client.ReadAsync(new byte[1], 0, 1, cancel).ConfigureAwait(false);
+    }
+
+    private static async Task<string> ReadHeader(Stream stream, CancellationToken cancel)
+    {
+        var bytes = new byte[128];
+        var one = new byte[1];
+        for (int length = 0; length < bytes.Length; length++)
+        {
+            if (await stream.ReadAsync(one, 0, 1, cancel).ConfigureAwait(false) == 0) return null;
+            if (one[0] == (byte)'\n') return Encoding.ASCII.GetString(bytes, 0, length);
+            bytes[length] = one[0];
+        }
+        return null;
+    }
+
+    private static async Task<bool> ReadExactly(Stream stream, byte[] bytes, CancellationToken cancel)
+    {
+        for (int offset = 0; offset < bytes.Length; )
+        {
+            int count = await stream.ReadAsync(bytes, offset, bytes.Length - offset, cancel).ConfigureAwait(false);
+            if (count == 0) return false;
+            offset += count;
+        }
+        return true;
+    }
+
+    private void Log(string message, EventLogEntryType type)
+    {
+        try { EventLog.WriteEntry(Name, message, type); }
+        catch (Win32Exception) { }
+        catch (InvalidOperationException) { }
+        catch (System.Security.SecurityException) { }
+    }
+
+    private static byte[] RandomBytes(int length)
+    {
+        var bytes = new byte[length];
+        using (var rng = RandomNumberGenerator.Create()) rng.GetBytes(bytes);
+        return bytes;
+    }
+
+    private static string Hex(byte[] value)
+    {
+        var text = new StringBuilder(value.Length * 2);
+        foreach (byte b in value) text.Append(b.ToString("x2"));
+        return text.ToString();
+    }
+
+    // Diagnostics from the SYSTEM helper (no user content, no input data).
+    internal static void HelperLog(string message)
+    {
+        try { EventLog.WriteEntry(Name, message, EventLogEntryType.Warning); }
+        catch (Exception) { }
+    }
+
+    internal static int RunRelay(string name)
+    {
+        if (!CanRunHelper(name)) return 4;
+
+        using (var pipe = CreateLocalPipe(name, null))
+        using (var startup = new CancellationTokenSource(2800))
+        {
+            AwaitConnection(pipe, startup.Token);
+            var options = new byte[6];
+            if (!ReadExactly(pipe, options, startup.Token).GetAwaiter().GetResult() ||
+                options[0] > 16 || options[1] > 3 || options[2] > 1 || options[3] > 1 || options[4] > 1 || options[5] > (byte)RelayMode.SignIn)
+            {
+                HelperLog("Secure helper got invalid options.");
+                return 4;
+            }
+            // Run on a fresh MTA thread that owns no window: the STA main thread has an
+            // OLE window, so SetThreadDesktop on it fails with ERROR_BUSY (170).
+            int code = 4;
+            var worker = new Thread(() => {
+                code = DesktopHost.RunLockScreen(pipe, options[0] - 1, options[1], options[2] == 1, options[3] == 1,
+                    (RelayMode)options[5]);
+            });
+            worker.SetApartmentState(ApartmentState.MTA);
+            worker.Start();
+            worker.Join();
+            return code;
+        }
+    }
+
+    private static bool CanRunHelper(string name)
+    {
+        return IsSystem() && name.StartsWith(RelayPrefix, StringComparison.Ordinal) &&
+            name.Length == RelayPrefix.Length + 32 && IsLowerHex(name.Substring(RelayPrefix.Length));
+    }
+
+    internal static int RunUac(string name, string answer)
+    {
+        if (!CanRunHelper(name) || (answer != null && answer != "yes" && answer != "no")) return 4;
+        using (var pipe = CreateLocalPipe(name, null))
+        using (var startup = new CancellationTokenSource(2800))
+        {
+            AwaitConnection(pipe, startup.Token);
+            var options = new byte[20];
+            if (!ReadExactly(pipe, options, startup.Token).GetAwaiter().GetResult()) return 4;
+            uint pid = BitConverter.ToUInt32(options, 0);
+            long created = BitConverter.ToInt64(options, 4);
+            long window = BitConverter.ToInt64(options, 12);
+            byte[] payload = answer == null ? new byte[0] : new byte[] { 0 };
+            DesktopHost.Native.SecureDesktopMode = true;
+            DesktopHost.Native.SetProcessDpiAwarenessContext(DesktopHost.Native.PerMonitorV2);
+            var worker = new Thread(() => {
+                try
+                {
+                    DesktopHost.Native.SetThreadDpiAwarenessContext(DesktopHost.Native.PerMonitorV2);
+                    if (answer == null)
+                    {
+                        var image = UacPrompt.Capture(pid, created);
+                        if (image != null) payload = Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(image));
+                    }
+                    else payload[0] = UacPrompt.Answer(pid, created, window, answer == "yes");
+                }
+                catch (Exception error) { HelperLog("UAC helper failed: " + error.GetType().Name); }
+            });
+            worker.SetApartmentState(ApartmentState.MTA);
+            worker.Start();
+            worker.Join();
+
+            var packet = WithLength(payload);
+            pipe.Write(packet, 0, packet.Length);
+            pipe.ReadByte(); // Keep the response available until the service closes the pipe.
+            return 0;
+        }
+    }
+
+    private static void AwaitConnection(NamedPipeServerStream pipe, CancellationToken cancel)
+    {
+        using (cancel.Register(pipe.Dispose)) pipe.WaitForConnectionAsync().GetAwaiter().GetResult();
+    }
+
+    private const uint FileFlagOverlapped = 0x40000000, FileFlagFirstPipeInstance = 0x00080000;
+    private const uint PipeAccessDuplex = 3, PipeRejectRemoteClients = 8;
+    private const int TokenSessionId = 12, SecurityImpersonation = 2, TokenPrimary = 1;
+    private const uint TokenAllAccess = 0xF01FF, CreateSuspended = 4, CreateNoWindow = 0x08000000;
+    private const int JobObjectExtendedLimitInformation = 9;
+    private const uint JobObjectLimitKillOnJobClose = 0x2000;
+
+    private static NamedPipeServerStream CreateLocalPipe(string name, SecurityIdentifier client)
+    {
+        var security = new PipeSecurity();
+        security.SetAccessRuleProtection(true, false);
+        security.AddAccessRule(new PipeAccessRule(SystemSid, PipeAccessRights.FullControl, AccessControlType.Allow));
+        // Node/libuv opens a duplex pipe with GENERIC_READ | GENERIC_WRITE.
+        // The pipe has exactly one instance, held open for the lifetime of its server.
+        if (client != null)
+            security.AddAccessRule(new PipeAccessRule(client, (PipeAccessRights)0x12019f, AccessControlType.Allow));
+        byte[] descriptor = security.GetSecurityDescriptorBinaryForm();
+        var pinned = GCHandle.Alloc(descriptor, GCHandleType.Pinned);
+        try
+        {
+            var attrs = new SecurityAttributes {
+                Length = Marshal.SizeOf(typeof(SecurityAttributes)), Descriptor = pinned.AddrOfPinnedObject(),
+            };
+            var handle = CreateNamedPipe(@"\\.\pipe\" + name, PipeAccessDuplex | FileFlagOverlapped | FileFlagFirstPipeInstance,
+                PipeRejectRemoteClients, 1, 65536, 65536, 0, ref attrs);
+            if (handle.IsInvalid)
+            {
+                int error = Marshal.GetLastWin32Error();
+                handle.Dispose();
+                throw new Win32Exception(error);
+            }
+            try { return new NamedPipeServerStream(PipeDirection.InOut, true, false, handle); }
+            catch { handle.Dispose(); throw; }
+        }
+        finally { pinned.Free(); }
+    }
+
+    internal enum ConsoleUser { Unknown, None, Owner, Other }
+    internal enum RelayMode { Refused = -1, Secure = 0, Full = 1, SignIn = 2 }
+
+    internal static RelayMode SelectRelayMode(int consoleState, ConsoleUser user, bool full)
+    {
+        if (user == ConsoleUser.None && full && consoleState != ConsoleUnlocked) return RelayMode.SignIn;
+        if (user != ConsoleUser.Owner || (consoleState != ConsoleLocked && consoleState != ConsoleUnlocked))
+            return RelayMode.Refused;
+        return full ? RelayMode.Full : RelayMode.Secure;
+    }
+
+    private bool IsOwnerSession(uint session) { return GetConsoleUser(session) == ConsoleUser.Owner; }
+
+    private ConsoleUser GetConsoleUser(uint session)
+    {
+        const int ErrorNoToken = 1008;
+        SafeFileHandle token;
+        if (!WTSQueryUserToken(session, out token))
+        {
+            int error = Marshal.GetLastWin32Error();
+            if (token != null) token.Dispose();
+            return error == ErrorNoToken && session == ActiveConsoleSession ? ConsoleUser.None : ConsoleUser.Unknown;
+        }
+        using (token)
+        using (var user = new WindowsIdentity(token.DangerousGetHandle()))
+            return owner.Equals(user.User) ? ConsoleUser.Owner : ConsoleUser.Other;
+    }
+
+    internal static uint ActiveConsoleSession { get { return WTSGetActiveConsoleSessionId(); } }
+    internal const int ConsoleLocked = 0, ConsoleUnlocked = 1;
+
+    internal static bool IsConsoleUnlocked(uint session) { return ConsoleState(session) == ConsoleUnlocked; }
+
+    internal static int ConsoleState(uint session)
+    {
+        const int WTSSessionInfoEx = 25, WTSActive = 0;
+        if (session == UInt32.MaxValue || ActiveConsoleSession != session) return -1;
+        IntPtr buffer;
+        uint bytes;
+        if (!WTSQuerySessionInformation(IntPtr.Zero, session, WTSSessionInfoEx, out buffer, out bytes)) return -1;
+        try
+        {
+            // x64 WTSINFOEXW: DWORD Level, padding for the union's LARGE_INTEGER,
+            // then WTSINFOEX_LEVEL1_W starts with SessionId, SessionState, SessionFlags.
+            return bytes >= 20 && Marshal.ReadInt32(buffer) == 1 &&
+                unchecked((uint)Marshal.ReadInt32(buffer, 8)) == session &&
+                Marshal.ReadInt32(buffer, 12) == WTSActive ? Marshal.ReadInt32(buffer, 16) : -1;
+        }
+        finally { WTSFreeMemory(buffer); }
+    }
+
+    private static SafeFileHandle StartHelper(string mode, string pipeName, string answer, uint session, out uint pid,
+        bool signIn = false)
+    {
+        var job = CreateJobObject(IntPtr.Zero, null);
+        try
+        {
+            var limits = new JobLimits { Basic = new BasicJobLimits { Flags = JobObjectLimitKillOnJobClose } };
+            Check(!job.IsInvalid && SetInformationJobObject(job, JobObjectExtendedLimitInformation,
+                ref limits, Marshal.SizeOf(typeof(JobLimits))));
+            // Prefer winlogon.exe's own token in the target session (as AnyDesk/RustDesk do):
+            // SendInput to the Winlogon desktop (PIN / password / UAC) is refused with
+            // ERROR_ACCESS_DENIED for a plain duplicated service token. Fallback: our token.
+            SafeFileHandle self = WinlogonToken(session);
+            if (self == null) Check(OpenProcessToken(GetCurrentProcess(), TokenAllAccess, out self));
+            using (self)
+            {
+                SafeFileHandle token;
+                Check(DuplicateTokenEx(self, TokenAllAccess, IntPtr.Zero, SecurityImpersonation, TokenPrimary, out token));
+                using (token)
+                {
+                    Check(SetTokenInformation(token, TokenSessionId, ref session, sizeof(uint)));
+                    string exe = CurrentExecutable();
+                    var command = new StringBuilder("\"" + exe + "\" " + mode + " " + pipeName);
+                    if (answer != null) command.Append(' ').Append(answer);
+                    var startup = new StartupInfo {
+                        Size = Marshal.SizeOf(typeof(StartupInfo)), Desktop = signIn ? "winsta0\\Winlogon" : "winsta0\\default",
+                    };
+                    ProcessInformation info;
+                    // Terminal Services forbids handle inheritance across sessions.
+                    Check(CreateProcessAsUser(token, exe, command, IntPtr.Zero, IntPtr.Zero, false,
+                        CreateNoWindow | CreateSuspended, IntPtr.Zero, InstallDirectory, ref startup, out info));
+                    using (var process = new SafeFileHandle(info.Process, true))
+                    using (var thread = new SafeFileHandle(info.Thread, true))
+                    {
+                        try
+                        {
+                            Check(AssignProcessToJobObject(job, process));
+                            Check(ResumeThread(thread) != UInt32.MaxValue);
+                            pid = info.ProcessId;
+                            return job;
+                        }
+                        catch
+                        {
+                            TerminateProcess(process, 1);
+                            throw;
+                        }
+                    }
+                }
+            }
+        }
+        catch { job.Dispose(); throw; }
+    }
+
+    private static SafeFileHandle WinlogonToken(uint session)
+    {
+        foreach (var process in Process.GetProcessesByName("winlogon"))
+        {
+            using (process)
+            {
+                try
+                {
+                    if ((uint)process.SessionId != session) continue;
+                    if (!String.Equals(process.MainModule.FileName,
+                        Path.Combine(Environment.SystemDirectory, "winlogon.exe"), StringComparison.OrdinalIgnoreCase)) continue;
+                    SafeFileHandle token;
+                    // TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID
+                    if (OpenProcessToken(process.Handle, 0x0002 | 0x0008 | 0x0001 | 0x0080 | 0x0100, out token)) return token;
+                    if (token != null) token.Dispose();
+                }
+                catch (InvalidOperationException) { }
+                catch (Win32Exception) { }
+            }
+        }
+        return null;
+    }
+
+    private static void Check(bool success)
+    {
+        if (!success) throw new Win32Exception();
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SecurityAttributes { public int Length; public IntPtr Descriptor; public bool Inherit; }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct StartupInfo
+    {
+        public int Size; public string Reserved, Desktop, Title;
+        public int X, Y, XSize, YSize, XCountChars, YCountChars, FillAttribute, Flags;
+        public short ShowWindow, Reserved2Length; public IntPtr Reserved2, Stdin, Stdout, Stderr;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ProcessInformation { public IntPtr Process, Thread; public uint ProcessId, ThreadId; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BasicJobLimits
+    {
+        public long ProcessTime, JobTime;
+        public uint Flags;
+        public UIntPtr MinimumWorkingSet, MaximumWorkingSet;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass, SchedulingClass;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JobLimits
+    {
+        public BasicJobLimits Basic;
+        public ulong ReadOperations, WriteOperations, OtherOperations, ReadBytes, WriteBytes, OtherBytes;
+        public UIntPtr ProcessMemory, JobMemory, PeakProcessMemory, PeakJobMemory;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern SafePipeHandle CreateNamedPipe(string path, uint mode, uint pipeMode, uint instances,
+        uint outSize, uint inSize, uint timeout, ref SecurityAttributes attrs);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint pid);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CancelIoEx(SafePipeHandle pipe, IntPtr overlapped);
+    [DllImport("kernel32.dll")]
+    private static extern uint WTSGetActiveConsoleSessionId();
+    [DllImport("wtsapi32.dll", SetLastError = true)]
+    private static extern bool WTSQueryUserToken(uint session, out SafeFileHandle token);
+    [DllImport("wtsapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool WTSQuerySessionInformation(IntPtr server, uint session, int infoClass, out IntPtr buffer, out uint bytes);
+    [DllImport("wtsapi32.dll")]
+    private static extern void WTSFreeMemory(IntPtr buffer);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern SafeFileHandle CreateJobObject(IntPtr attributes, string name);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetInformationJobObject(SafeFileHandle job, int infoClass, ref JobLimits limits, int size);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool AssignProcessToJobObject(SafeFileHandle job, SafeFileHandle process);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint ResumeThread(SafeFileHandle thread);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool TerminateProcess(SafeFileHandle process, uint code);
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentProcess();
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool OpenProcessToken(IntPtr process, uint access, out SafeFileHandle token);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool DuplicateTokenEx(SafeFileHandle token, uint access, IntPtr attributes, int level, int type, out SafeFileHandle newToken);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool SetTokenInformation(SafeFileHandle token, int infoClass, ref uint value, int length);
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool CreateProcessAsUser(SafeFileHandle token, string application, StringBuilder commandLine, IntPtr processAttributes,
+        IntPtr threadAttributes, bool inheritHandles, uint flags, IntPtr environment, string directory, ref StartupInfo startup, out ProcessInformation info);
+
+    private static bool IsLowerHex(string value)
+    {
+        foreach (char digit in value)
+            if (!(digit >= '0' && digit <= '9') && !(digit >= 'a' && digit <= 'f')) return false;
+        return true;
+    }
+
+    internal sealed class Request
+    {
+        internal int Monitor, Quality;
+        internal bool LocalCursor, ProtoV2, ExternalStopBar, FullDesktop;
+
+        // Header: "<secret-hex> <monitor> <quality> <localCursor 0|1> <protoV2 0|1> <externalStopBar 0|1> [<fullDesktop 0|1>]"
+        // fullDesktop: the SYSTEM helper keeps the whole control session, the unlocked
+        // Default desktop included, so clicks reach elevated windows (UIPI drops a
+        // medium-integrity helper's SendInput on them). Node asks for it only for a
+        // trusted, signed device in control mode.
+        internal static bool TryParse(string line, byte[] secret, out Request request)
+        {
+            request = null;
+            string[] parts = line.Split(' ');
+            if ((parts.Length != 6 && parts.Length != 7) || !MatchesSecret(parts[0], secret)) return false;
+            int monitor, quality;
+            if (!Int32.TryParse(parts[1], out monitor) || monitor < -1 || monitor > 15) return false;
+            if (!Int32.TryParse(parts[2], out quality) || quality < 0 || quality > 3) return false;
+            for (int i = 3; i < parts.Length; i++) if (parts[i] != "0" && parts[i] != "1") return false;
+            request = new Request {
+                Monitor = monitor, Quality = quality,
+                LocalCursor = parts[3] == "1", ProtoV2 = parts[4] == "1", ExternalStopBar = parts[5] == "1",
+                FullDesktop = parts.Length == 7 && parts[6] == "1",
+            };
+            return true;
+        }
+
+        internal static bool MatchesSecret(string value, byte[] secret)
+        {
+            if (value.Length != secret.Length * 2) return false;
+            byte[] given = new byte[secret.Length];
+            for (int i = 0; i < given.Length; i++)
+            {
+                int hi = HexValue(value[2 * i]), lo = HexValue(value[2 * i + 1]);
+                if (hi < 0 || lo < 0) return false;
+                given[i] = (byte)(hi * 16 + lo);
+            }
+            int diff = 0;
+            for (int i = 0; i < secret.Length; i++) diff |= secret[i] ^ given[i];
+            return diff == 0;
+        }
+
+        private static int HexValue(char c)
+        {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+            return -1;
+        }
+    }
+
+}

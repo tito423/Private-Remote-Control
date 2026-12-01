@@ -11,13 +11,13 @@ public sealed record StartupStatus(
 );
 
 /// <summary>
-/// Inspects the existing Windows Scheduled Task ("Private Server Public - Windows companion")
+/// Inspects the existing Windows Scheduled Task ("Private Server Universal - Windows companion")
 /// and manages optional logon auto-start for the Windows Control Center app via HKCU Run / Scheduled Task.
 /// </summary>
 public static class StartupManager
 {
-    public const string ServerTaskName = "Private Server Public - Windows companion";
-    public const string AppTaskName = "Private Server Public - Windows App";
+    public const string ServerTaskName = "Private Server Universal - Windows companion";
+    public const string AppTaskName = "Private Server Universal - Windows App";
 
     public static StartupStatus QueryStatus()
     {

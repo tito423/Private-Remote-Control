@@ -31,6 +31,7 @@ internal static class DesktopHost
     private static int currentFpsOverride;
     private static bool configChanged;
     private static bool protoV2;
+    private static bool watchLockTransition;
     private static bool lockOnEnd;
     private static Stream stdoutStream;
     private static int indicatorStarted;
@@ -43,6 +44,10 @@ internal static class DesktopHost
     {
         try
         {
+            if (args.Length == 2 && args[0] == "service") return SessionService.Run(args[1]);
+            if (args.Length == 2 && args[0] == "relay") return SessionService.RunRelay(args[1]);
+            if (args.Length == 2 && args[0] == "uac-snap") return SessionService.RunUac(args[1], null);
+            if (args.Length == 3 && args[0] == "uac-answer") return SessionService.RunUac(args[1], args[2]);
             if (args.Length == 3 && args[0] == "rdp-power")
                 return DesktopPower.WatchWindowsSignIn(args[1], args[2]);
 
@@ -134,6 +139,9 @@ internal static class DesktopHost
             bounds = initialBounds;
         }
         protoV2 = Environment.GetEnvironmentVariable("PRIVATE_SERVER_PROTO_V2") == "1";
+        string handoff = Environment.GetEnvironmentVariable("PRIVATE_SERVER_LOCK_HANDOFF");
+        watchLockTransition = handoff == "1" || handoff == "after-unlock";
+        bool waitForOrdinaryCapture = handoff == "after-unlock";
         bool externalStopBar = Environment.GetEnvironmentVariable("PRIVATE_SERVER_EXTERNAL_STOPBAR") == "1";
         if (!externalStopBar)
         {
@@ -154,7 +162,7 @@ internal static class DesktopHost
                     clipWatcher = new Thread(WatchClipboard) { IsBackground = true };
                     clipWatcher.Start();
                 }
-                Capture(output, localCursor);
+                Capture(output, localCursor, waitForOrdinaryCapture);
             }
         }
         finally
@@ -169,6 +177,61 @@ internal static class DesktopHost
             }
         }
         return Volatile.Read(ref locallyStopped) != 0 ? 6 : 0;
+    }
+
+    internal static int RunLockScreen(Stream relay, int display, int quality, bool localCursor, bool protocolV2,
+        SessionService.RelayMode mode)
+    {
+        Native.SecureDesktopMode = true;
+        Native.FollowAllDesktops = mode == SessionService.RelayMode.Full;
+        Native.SignInOnly = mode == SessionService.RelayMode.SignIn;
+        if (!Native.SetProcessDpiAwarenessContext(Native.PerMonitorV2))
+            Native.SetThreadDpiAwarenessContext(Native.PerMonitorV2);
+        bool ordinary;
+        if (!Native.AttachSecureInputDesktop(out ordinary))
+        {
+            if (!ordinary) { SessionService.HelperLog("Secure helper could not attach: " + Native.LastAttachFailure); return 4; }
+            relay.WriteByte(2);
+            relay.Flush();
+            return 0;
+        }
+        if (!TryResolveMonitorBounds(display, out bounds)) { SessionService.HelperLog("Secure helper could not resolve monitor " + display); return 4; }
+
+        currentMonitor = display;
+        currentQuality = quality;
+        protoV2 = protocolV2;
+        using (DesktopPower.Acquire("Private Server: live secure desktop session"))
+        {
+            relay.WriteByte(1);
+            stdoutStream = relay;
+            StartIndicatorOnce();
+            var input = new Thread(() => ReadInput(relay)) { IsBackground = true };
+            input.Start();
+            bool handBack = Capture(relay, localCursor);
+            bool stopped = Volatile.Read(ref locallyStopped) != 0;
+            Stop.Set();
+            ReleaseMouse();
+            if (stopped || handBack)
+            {
+                lock (StreamLock)
+                {
+                    // Private relay packets, consumed by Node before reaching the phone.
+                    WriteInt(relay, stopped ? -4 : -3);
+                    relay.Flush();
+                }
+                // Let the client receive the final packet before the service disconnects.
+                input.Join(1000);
+            }
+            return stopped ? 6 : 0;
+        }
+    }
+
+    internal static bool SecureDesktopNeeded(int consoleState, string desktopName)
+    {
+        if (Native.SignInOnly) return String.Equals(desktopName, "Winlogon", StringComparison.OrdinalIgnoreCase);
+        if (Native.FollowAllDesktops && consoleState == SessionService.ConsoleUnlocked) return true;
+        return consoleState == SessionService.ConsoleLocked ||
+            String.Equals(desktopName, "Winlogon", StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool TryResolveMonitorBounds(int display, out Rectangle rect)
@@ -360,6 +423,11 @@ internal static class DesktopHost
                 Thread.Sleep(300); // let the target take focus first
                 try
                 {
+                    if (Native.SecureDesktopMode)
+                    {
+                        bool ordinary;
+                        if (!Native.AttachSecureInputDesktop(out ordinary)) continue;
+                    }
                     if (Editable()) EmitControlEvent(new { type = "text-focus" });
                 }
                 catch (Exception) { }
@@ -428,15 +496,25 @@ internal static class DesktopHost
 
     private static void ShowIndicator()
     {
-        Rectangle currentBounds;
-        lock (StateLock) currentBounds = bounds;
-        using (var banner = new Indicator(Stop, null))
+        do
         {
-            banner.StartPosition = FormStartPosition.Manual;
-            banner.Location = new Point(currentBounds.Right - banner.Width - 15, currentBounds.Top + 10);
-            Native.MarkStopBar(banner.Handle);
-            Application.Run(banner);
+            bool ordinary;
+            if (Native.SecureDesktopMode && !Native.AttachSecureInputDesktop(out ordinary))
+            {
+                if (ordinary || !Native.InConsoleSession()) return;
+                continue;
+            }
+            Rectangle currentBounds;
+            lock (StateLock) currentBounds = bounds;
+            using (var banner = new Indicator(Stop, Native.SecureDesktopMode ? (Func<bool>)Native.InputAllowed : null))
+            {
+                banner.StartPosition = FormStartPosition.Manual;
+                banner.Location = new Point(currentBounds.Right - banner.Width - 15, currentBounds.Top + 10);
+                Native.MarkStopBar(banner.Handle);
+                Application.Run(banner);
+            }
         }
+        while (Native.SecureDesktopMode && !Stop.WaitOne(50));
     }
 
     private static void SetPrivacyMode(bool enabled)
@@ -563,7 +641,7 @@ internal static class DesktopHost
         output.Write(bytes, 0, bytes.Length);
     }
 
-    private static void Capture(Stream output, bool localCursor)
+    private static bool Capture(Stream output, bool localCursor, bool waitForOrdinaryCapture = false)
     {
         int[] maxWidths = { 800, 1200, 1600, 1920 };
         int[] maxHeights = { 600, 900, 1200, 1080 };
@@ -613,10 +691,38 @@ internal static class DesktopHost
                     if (restartLoop) break;
 
                     var frameTime = Stopwatch.StartNew();
-                    bool ready = Native.InputAllowed();
+                    bool ready;
+                    if (Native.SecureDesktopMode)
+                    {
+                        if (!Native.InConsoleSession()) return false;
+                        bool ordinary;
+                        ready = Native.AttachSecureInputDesktop(out ordinary);
+                        if (ordinary) return true;
+                    }
+                    else
+                    {
+                        int consoleState = Native.ConsoleState();
+                        bool locked = consoleState == SessionService.ConsoleLocked;
+                        ready = !locked && Native.OnOrdinaryDesktop();
+                        // Winlogon may deny the user helper permission to read its name.
+                        // Detect that switch for UAC, independently of the WTS lock flag.
+                        bool secureDesktopSwitch = !waitForOrdinaryCapture && !ready && consoleState == SessionService.ConsoleUnlocked;
+                        if (watchLockTransition && (locked || secureDesktopSwitch))
+                        {
+                            lockOnEnd = false; // The server keeps the setting for the next helper.
+                            Stop.Set();
+                            lock (StreamLock)
+                            {
+                                WriteInt(output, 0);
+                                WriteInt(output, -5);
+                                output.Flush();
+                            }
+                            return false;
+                        }
+                    }
                     if (!ready)
                     {
-                        ReleaseMouse();
+                        if (!Native.SecureDesktopMode) ReleaseMouse();
                         lock (StreamLock)
                         {
                             WriteInt(output, 0);
@@ -629,11 +735,12 @@ internal static class DesktopHost
                     try { grab.CopyFromScreen(activeBounds.Location, Point.Empty, activeBounds.Size, CopyPixelOperation.SourceCopy); }
                     catch (System.ComponentModel.Win32Exception)
                     {
-                        if (Native.InputAllowed()) throw;
+                        if (!Native.SecureDesktopMode && Native.InputAllowed()) throw;
                         Stop.WaitOne(100); // desktop switch in progress (lock/unlock)
                         continue;
                     }
                     if (!Native.InputAllowed()) continue;
+                    waitForOrdinaryCapture = false;
 
                     bool sendCursorSeed = localCursor && previous == null;
                     Point seedPointer = Point.Empty;
@@ -654,7 +761,8 @@ internal static class DesktopHost
                     packet.SetLength(0);
                     scaled.Save(packet, codec, parameters);
                     byte[] frame = packet.ToArray();
-                    if ((previous == null || lastSent.ElapsedMilliseconds >= 1100 || !previous.SequenceEqual(frame)) && Native.InputAllowed())
+                    if ((previous == null || lastSent.ElapsedMilliseconds >= 1100 || !previous.SequenceEqual(frame)) &&
+                        (!Native.SecureDesktopMode || Native.InputAllowed()))
                     {
                         lock (StreamLock)
                         {
@@ -677,11 +785,15 @@ internal static class DesktopHost
                 }
             }
         }
+        return false;
     }
 
     private static void HandleControlMessage(Dictionary<string, object> control)
     {
         string cmd = control.ContainsKey("control") ? Convert.ToString(control["control"]) : "";
+        // The lock-screen helper takes only view controls; the full-desktop helper serves
+        // the whole control session, so it takes every control a user helper takes.
+        if (Native.SecureDesktopMode && !Native.FollowAllDesktops && cmd != "monitor" && cmd != "quality") return;
         if (cmd == "release-input")
         {
             ReleaseMouse();
@@ -741,6 +853,12 @@ internal static class DesktopHost
             try { Native.LockWorkStation(); } catch { }
             return;
         }
+        if (cmd == "sas")
+        {
+            bool ok = Native.TrySendSas();
+            EmitControlEvent(new { type = "sas-result", ok = ok, fallback = "ctrl-shift-esc" });
+            return;
+        }
         if (cmd == "chat" && control.ContainsKey("text"))
         {
             string msg = Convert.ToString(control["text"]) ?? "";
@@ -752,7 +870,7 @@ internal static class DesktopHost
     private static void ReadInput(Stream stream)
     {
         Native.SetThreadDpiAwarenessContext(Native.PerMonitorV2);
-        using (var input = new StreamReader(stream, new UTF8Encoding(false), false, 4096, false))
+        using (var input = new StreamReader(stream, new UTF8Encoding(false), false, 4096, Native.SecureDesktopMode))
         {
             try
             {
@@ -775,7 +893,16 @@ internal static class DesktopHost
                     lock (InputLock)
                     {
                         if (Stop.WaitOne(0)) break;
-                        if (!Native.InputAllowed()) continue;
+                        if (Native.SecureDesktopMode)
+                        {
+                            bool ordinary;
+                            if (!Native.AttachSecureInputDesktop(out ordinary))
+                            {
+                                SessionService.HelperLog("Secure input thread could not attach: " + Native.LastAttachFailure);
+                                continue;
+                            }
+                        }
+                        else if (!Native.InputAllowed()) continue;
                         foreach (var item in events)
                         {
                             if (Stop.WaitOne(0)) break;
@@ -830,6 +957,7 @@ internal static class DesktopHost
     {
         lock (InputLock)
         {
+            if (Native.SecureDesktopMode && !Native.InputAllowed()) { left = right = false; return; }
             if (left) { Native.Mouse(0x0004, 0); left = false; }
             if (right) { Native.Mouse(0x0010, 0); right = false; }
         }
@@ -1210,6 +1338,7 @@ internal static class DesktopHost
         [DllImport("user32.dll")] internal static extern uint GetClipboardSequenceNumber();
         [DllImport("user32.dll")] internal static extern bool LockWorkStation();
         [DllImport("user32.dll", SetLastError = true)] internal static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
+        [DllImport("sas.dll", SetLastError = true)] private static extern void SendSAS(bool asUser);
         [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
         [DllImport("user32.dll")] private static extern bool CloseDesktop(IntPtr desktop);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool GetUserObjectInformation(IntPtr handle, int index, StringBuilder value, int capacity, out int returned);
@@ -1224,29 +1353,90 @@ internal static class DesktopHost
         [StructLayout(LayoutKind.Sequential)] private struct Input
         { internal uint type; internal InputValue value; }
 
-        private static readonly uint ProcessSession = (uint)Process.GetCurrentProcess().SessionId;
-        [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode)]
-        private static extern bool WTSQuerySessionInformation(IntPtr server, uint session, int infoClass, out IntPtr buffer, out uint bytes);
-        [DllImport("wtsapi32.dll")] private static extern void WTSFreeMemory(IntPtr buffer);
+        internal static bool TrySendSas()
+        {
+            try
+            {
+                if (!OnOrdinaryDesktop()) return false;
+                SendSAS(false);
+                for (int attempt = 0; attempt < 20; attempt++)
+                {
+                    if (!OnOrdinaryDesktop()) return true;
+                    Thread.Sleep(50);
+                }
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
+        }
 
-        internal static bool OnOrdinaryDesktop() { return InputAllowed(); }
+        // Set only after the SYSTEM-only relay handshake.
+        internal static bool SecureDesktopMode;
+        /// SYSTEM helper that also keeps the unlocked Default desktop (control sessions).
+        internal static bool FollowAllDesktops;
+        internal static bool SignInOnly;
+
+        private static readonly uint ProcessSession = CurrentSession();
+        [ThreadStatic] private static IntPtr attachedDesktop;
+        [ThreadStatic] private static string attachedDesktopName;
+        [DllImport("user32.dll", SetLastError = true)] private static extern bool SetThreadDesktop(IntPtr desktop);
+
+        private static uint CurrentSession()
+        {
+            using (var process = Process.GetCurrentProcess()) return (uint)process.SessionId;
+        }
+
+        internal static string LastAttachFailure = "";
+        [DllImport("user32.dll")] private static extern IntPtr GetThreadDesktop(uint threadId);
+        [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+        internal static bool AttachSecureInputDesktop(out bool ordinary)
+        {
+            ordinary = false;
+            if (!InConsoleSession()) { LastAttachFailure = "not in console session"; return false; }
+            IntPtr desktop = OpenInputDesktop(0, false, 0x01FF); // all desktop rights: SendInput needs DESKTOP_JOURNALPLAYBACK (0x20)
+            if (desktop == IntPtr.Zero) { LastAttachFailure = "OpenInputDesktop err=" + Marshal.GetLastWin32Error(); return false; }
+            try
+            {
+                string name = DesktopName(desktop);
+                int state = ConsoleState();
+                if (!SecureDesktopNeeded(state, name))
+                {
+                    ordinary = state == SessionService.ConsoleUnlocked && SameDesktop(name, "Default");
+                    LastAttachFailure = "secure not needed: state=" + state + " desktop=" + name;
+                    return false;
+                }
+                if (name == null || !InConsoleSession()) { LastAttachFailure = "no desktop name"; return false; }
+                if (SameDesktop(name, attachedDesktopName)) return true;
+                // A thread that is already on this desktop needs no switch (SetThreadDesktop
+                // fails with ERROR_BUSY once the thread owns a window, e.g. an STA/OLE window).
+                bool already = SameDesktop(name, DesktopName(GetThreadDesktop(GetCurrentThreadId())));
+                if (!already && !SetThreadDesktop(desktop)) { LastAttachFailure = "SetThreadDesktop(" + name + ") err=" + Marshal.GetLastWin32Error(); return false; }
+
+                // Windows will not close the old handle while the thread is attached to it.
+                if (attachedDesktop != IntPtr.Zero) CloseDesktop(attachedDesktop);
+                attachedDesktop = desktop;
+                attachedDesktopName = name;
+                desktop = IntPtr.Zero;
+                return true;
+            }
+            finally { if (desktop != IntPtr.Zero) CloseDesktop(desktop); }
+        }
+
+        internal static bool InConsoleSession() { return ProcessSession == SessionService.ActiveConsoleSession; }
+        internal static int ConsoleState() { return SessionService.ConsoleState(ProcessSession); }
 
         internal static bool InputAllowed()
         {
-            if (!SameDesktop(InputDesktopName(), "Default")) return false;
-            const int WTSSessionInfoEx = 25, WTSActive = 0, SessionUnlocked = 1;
-            IntPtr buffer;
-            uint bytes;
-            if (!WTSQuerySessionInformation(IntPtr.Zero, ProcessSession, WTSSessionInfoEx, out buffer, out bytes)) return false;
-            try
-            {
-                // x64 WTSINFOEX contains SessionId, SessionState and SessionFlags after its aligned level field.
-                return bytes >= 20 && Marshal.ReadInt32(buffer) == 1 &&
-                    unchecked((uint)Marshal.ReadInt32(buffer, 8)) == ProcessSession &&
-                    Marshal.ReadInt32(buffer, 12) == WTSActive && Marshal.ReadInt32(buffer, 16) == SessionUnlocked;
-            }
-            finally { WTSFreeMemory(buffer); }
+            string name = InputDesktopName();
+            int state = ConsoleState();
+            if (!SecureDesktopMode) return state != SessionService.ConsoleLocked && SameDesktop(name, "Default");
+            return attachedDesktop != IntPtr.Zero && SameDesktop(name, attachedDesktopName) &&
+                SecureDesktopNeeded(state, name) && InConsoleSession();
         }
+
+        internal static bool OnOrdinaryDesktop() { return SameDesktop(InputDesktopName(), "Default"); }
 
         private static bool SameDesktop(string first, string second)
         {
@@ -1268,9 +1458,26 @@ internal static class DesktopHost
             return GetUserObjectInformation(desktop, 2, name, name.Capacity * 2, out unused) ? name.ToString() : null;
         }
 
+        private static int secureInputLogs;
+        private static void SecureInputLog(string message)
+        {
+            if (SecureDesktopMode && Interlocked.Increment(ref secureInputLogs) <= 12) SessionService.HelperLog(message);
+        }
+
         private static void Send(Input[] events)
         {
-            if (events.Length > 0 && InputAllowed()) SendInput((uint)events.Length, events, Marshal.SizeOf(typeof(Input)));
+            if (events.Length == 0) return;
+            if (!InputAllowed())
+            {
+                SecureInputLog("Secure input dropped: input desktop=" + (InputDesktopName() ?? "?") + " attached=" +
+                    (attachedDesktopName ?? "none") + " state=" + ConsoleState());
+                return;
+            }
+            uint sent = SendInput((uint)events.Length, events, Marshal.SizeOf(typeof(Input)));
+            if (sent != events.Length)
+                SecureInputLog("SendInput sent " + sent + "/" + events.Length + " err=" + Marshal.GetLastWin32Error() +
+                    " desktop=" + attachedDesktopName);
+            else SecureInputLog("SendInput ok " + sent + " on " + attachedDesktopName);
         }
 
         internal static void Mouse(uint flags, int delta)
@@ -1278,6 +1485,7 @@ internal static class DesktopHost
             Send(new[] { new Input { value = new InputValue { mouse = new MouseInput { flags = flags, data = delta } } } });
         }
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern short VkKeyScan(char character);
         [DllImport("user32.dll")] private static extern uint MapVirtualKey(uint code, uint mapType);
 
         private static Input Key(int key, int scan, uint flags)
@@ -1332,8 +1540,18 @@ internal static class DesktopHost
                     // Arabic-Indic digits from an Arabic phone keyboard -> 0-9.
                     if (typed >= '٠' && typed <= '٩') typed = (char)('0' + (typed - '٠'));
                     else if (typed >= '۰' && typed <= '۹') typed = (char)('0' + (typed - '۰'));
-                    events.Add(Key(0, typed, Unicode));
-                    events.Add(Key(0, typed, Unicode | KeyUp));
+                    short scanned = SecureDesktopMode ? VkKeyScan(typed) : (short)-1;
+                    int vk = scanned & 0xFF, shiftState = (scanned >> 8) & 0xFF;
+                    if (scanned != -1 && vk != 0xFF && (shiftState & ~1) == 0)
+                    {
+                        // The secure desktop (lock screen PIN / password box) only accepts
+                        // real key strokes, not KEYEVENTF_UNICODE characters.
+                        if (shiftState == 1) events.Add(Key(0x10, 0, 0));
+                        events.Add(Key(vk, 0, 0));
+                        events.Add(Key(vk, 0, KeyUp));
+                        if (shiftState == 1) events.Add(Key(0x10, 0, KeyUp));
+                    }
+                    else { events.Add(Key(0, typed, Unicode)); events.Add(Key(0, typed, Unicode | KeyUp)); }
                 }
             }
             Send(events.ToArray());

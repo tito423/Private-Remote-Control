@@ -1,8 +1,8 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$WindowsOutput)
+param([Parameter(Mandatory)][string]$WindowsOutput, [string]$AssetsPath)
 $ErrorActionPreference = 'Stop'
 $project = Split-Path $PSScriptRoot -Parent
-$assetsPath = Join-Path $project 'windows-app\PrivateServer.App\obj\project.assets.json'
+if (!$AssetsPath) { $AssetsPath = Join-Path $project 'windows-app\PrivateServer.App\obj\project.assets.json' }
 $assets = Get-Content -Raw -LiteralPath $assetsPath | ConvertFrom-Json
 $published = Get-Content -Raw -LiteralPath (Join-Path $WindowsOutput 'PrivateServer.deps.json') | ConvertFrom-Json
 $destination = Join-Path $WindowsOutput 'licenses'

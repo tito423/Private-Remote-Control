@@ -91,7 +91,7 @@ export function makePhoneRelay({
   }
 
   // Input events a viewer may send to a phone whose owner enabled control. Coordinates are 0..1 of the screen.
-  const KEYS = new Set(['back', 'home', 'recents', 'notifications', 'quick', 'power', 'lock', 'screenshot',
+  const KEYS = new Set(['back', 'home', 'recents', 'notifications', 'quick', 'power', 'lock',
     'volume-up', 'volume-down'])
   const unit = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
   const duration = (value) => value === undefined || (Number.isInteger(value) && value >= 1 && value <= 10_000)

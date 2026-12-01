@@ -1,12 +1,12 @@
-﻿$ErrorActionPreference = 'Stop'
-$node = (Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
-& $node --version | Out-Null
-if ($LASTEXITCODE -ne 0) { throw 'Install Node.js LTS before running setup.' }
-$install = Join-Path $env:LOCALAPPDATA 'Private Server Public'
+﻿[CmdletBinding()]
+param([ValidateRange(1,65535)][int]$LocalPort = 4872, [ValidateRange(1,65535)][int]$HttpsPort = 10000)
+$ErrorActionPreference = 'Stop'
+$install = Join-Path $env:LOCALAPPDATA 'Private Server Universal'
 $app = Join-Path $install 'app'
 $windows = Join-Path $install 'windows'
-$serverTask = 'Private Server Public - Windows companion'
-$appTask = 'Private Server Public - Windows App'
+$node = Join-Path $install 'node\node.exe'
+$serverTask = 'Private Server Universal - Windows companion'
+$appTask = 'Private Server Universal - Windows App'
 
 function Copy-PackageDirectory([string]$source, [string]$destination) {
     & robocopy.exe $source $destination /E /XJ /NFL /NDL /NJH /NJS /NP | Out-Null
@@ -21,11 +21,20 @@ foreach ($name in @($appTask, $serverTask)) {
 }
 Copy-PackageDirectory (Join-Path $PSScriptRoot 'app') $app
 Copy-PackageDirectory (Join-Path $PSScriptRoot 'windows') $windows
+& (Join-Path $PSScriptRoot 'Install-Node.ps1') -Destination $node
 $setup = Join-Path $app 'scripts\setup.ps1'
-& $setup -Node $node -DeferPairing
+& $setup -Node $node -LocalPort $LocalPort -HttpsPort $HttpsPort -DeferPairing
 
 $config = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $app 'config.local.json') | ConvertFrom-Json
-$account = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$account = $identity.Name
+Write-Host 'وافق مرة واحدة عشان خدمة شاشة القفل ومهمة التشغيل قبل الدخول يتثبتوا.'
+Write-Host 'Approve the administrator prompt once to install the lock-screen service and the before-sign-in task.'
+$privileged = Join-Path $app 'desktop\setup-privileged.ps1'
+$arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Action Install -OwnerSid "{1}" -Node "{2}"' -f $privileged, $identity.User.Value, $node
+$powerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$elevated = Start-Process -FilePath $powerShell -Verb RunAs -Wait -PassThru -ArgumentList $arguments
+if ($elevated.ExitCode -ne 0) { throw 'Service setup failed. See app\runtime\installer-service.log.' }
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $account
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
 $principal = New-ScheduledTaskPrincipal -UserId $account -LogonType Interactive -RunLevel Limited
@@ -51,10 +60,10 @@ $arguments = '--project-dir "' + $app + '"'
 $appAction = New-ScheduledTaskAction -Execute $exe -Argument ('--minimized ' + $arguments) -WorkingDirectory $app
 Register-ScheduledTask -TaskName $appTask -Action $appAction -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
 $programs = [Environment]::GetFolderPath('Programs')
-$shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $programs 'Private Server Public.lnk'))
+$shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $programs 'Private Server Universal.lnk'))
 $shortcut.TargetPath = $exe
 $shortcut.Arguments = $arguments
 $shortcut.WorkingDirectory = $app
 $shortcut.Save()
 Start-Process -FilePath $exe -ArgumentList $arguments -WorkingDirectory $app -WindowStyle Hidden
-& $setup -Node $node
+& $setup -Node $node -LocalPort $LocalPort -HttpsPort $HttpsPort

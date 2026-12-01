@@ -2,24 +2,24 @@
 
 [العربي](README.ar.md)
 
-Private Server lets you browse selected folders on your Windows PC and view or control its signed-in desktop from Android or another Windows computer on your Tailscale network. The Windows companion manages pairing, device trust, session approval and shared folders.
+Private Server lets you browse selected folders, view or control the Windows desktop over your tailnet, and relay screen sharing between paired Android phones. The Windows app manages pairing, device trust, session approval and shared folders.
 
 ## Requirements
 
 - Windows 10 (version 22H2) or Windows 11, x64, for the host, with Microsoft Edge WebView2 Runtime. The Windows remote client requires Windows 11 for TLS 1.3. [Microsoft Schannel protocol support](https://learn.microsoft.com/en-us/windows/win32/secauthn/protocols-in-tls-ssl--schannel-ssp-)
-- Node.js 22 or newer LTS, Tailscale and access to enable MagicDNS and HTTPS certificates in your tailnet.
+- Tailscale with MagicDNS and HTTPS certificates enabled. Setup installs a pinned Node.js LTS binary for the current user. It verifies both SHA-256 and the OpenJS signature. It uses a matching local copy when available and otherwise downloads it from nodejs.org.
 - Android 8.0 or later. Connect the Android phone or Windows client to the same tailnet and sign in with the allowed Tailscale identity.
 
 ## Install on the host
 
-1. Set your tailnet access rules so only the devices that need the server can reach its HTTPS port. Enable MagicDNS and HTTPS certificates. If you use Tailnet Lock, approve the host in your tailnet before installing.
+1. Limit the HTTPS port to the devices that need it. Enable MagicDNS and HTTPS certificates. If you use Tailnet Lock, approve the host before installing. In Tailscale on the host, enable Run Unattended to allow connections before Windows sign-in.
 2. Run this in an Administrator PowerShell on the host to configure private HTTPS. Tailscale Serve obtains and renews the TLS certificate for your node.
 
    ```powershell
    tailscale serve --bg --https=10000 http://127.0.0.1:4872
    ```
 
-3. Verify the installer ZIP against the release SHA-256. Extract it, then run `Setup.cmd` in your ordinary Windows session. It creates `config.local.json`, generates this installation’s server identity, and installs per-user startup tasks for the server and Windows companion. The setup dialog shows the server address and the first 10-digit pairing code.
+3. Verify the installer ZIP against the release SHA-256. Extract it, then run Setup.cmd in your Windows session. Approve the Windows administrator prompt for the lock-screen service and the limited before-sign-in task. The setup dialog shows the HTTPS address and the first pairing code. Run Setup again to update the service and preserve pairing.
 4. In the Windows companion, open the storage page and share the folders you choose. File sharing starts with an empty list. Enable writes only on folders that need them.
 
 For a source checkout, run `desktop/build.ps1` and `scripts/setup.ps1` in PowerShell, then run `npm start` in the repository root. For the Windows companion, build with `windows-app/build-portable.ps1` using the .NET 10 SDK and run its executable with `--project-dir` pointing to the checkout. The portable build also needs the .NET 10 Desktop Runtime. The ZIP installer includes its own .NET runtime.
@@ -34,7 +34,11 @@ For a source checkout, run `desktop/build.ps1` and `scripts/setup.ps1` in PowerS
 
 Node listens on `127.0.0.1`. Use Tailscale Serve inside your tailnet and leave Funnel off. The apps validate the HTTPS certificate and hostname. Pairing pins both the HTTPS leaf certificate’s public key and the server’s application signing key. If the TLS public key changes, create a new code and pair again. Subsequent API calls use a fresh challenge signed with the paired device’s private key. Android uses Android Keystore, and the Windows app protects its device key with Windows DPAPI.
 
-Trusted devices can start unattended sessions while the Windows user is signed in. Every control session from a paired, untrusted device needs approval on the host. The host displays a session indicator with a Stop control, enforces view-only mode, and ends live sessions when you revoke the device. Shared files are limited to explicitly configured folders by default. The bundled helper pauses screen capture and input when the Windows desktop is locked or protected. This release supports the signed-in desktop. Windows secure-desktop controls and the optional native Android RDP component are outside the release.
+Trusted devices can start an unattended Windows session and control the protected desktop. A paired, untrusted device needs approval on the host for each control session. View-only sessions block input. The host shows a session indicator with Stop and ends live sessions when a device is revoked. The administrator prompt on a trusted phone shows a temporary screenshot, program, and publisher. Approving requires the phone to be securely unlocked and the same prompt to still be open. Prompts and answers are audited. Windows controls whether software Ctrl+Alt+Del is available through its security policy.
+
+To share a phone screen, both phones pair with the same laptop. Turn on screen-sharing requests on the host phone. Open each incoming request and accept the Android screen-sharing prompt on that phone. Enable the optional Accessibility service to relay taps and typing during the session. Tap Stop in the host notification to end sharing.
+
+Shared folders start empty. Drive and disk features start off. For the optional Windows microphone bridge, install VB-CABLE separately. In your laptop audio app, select CABLE Output as the microphone, then enable Phone Mic in the Android control session.
 
 ## Build
 
@@ -44,7 +48,7 @@ Trusted devices can start unattended sessions while the Windows user is signed i
 
 ## Uninstall
 
-Close the Android app and uninstall it in Android Settings. On the host, run `Uninstall.cmd` from the extracted installer. It stops and removes the startup tasks and moves the installation directory to the Windows Recycle Bin. Keep a backup of its config and runtime directory first if you want to retain pairing. Disable the exact Serve HTTPS port you set up from an Administrator terminal.
+Close the Android app and uninstall it in Android Settings. On the host, run Uninstall.cmd from the extracted installer. Approve the administrator prompt to remove the service and before-sign-in task. Uninstall removes the per-user tasks and moves the installation to the Recycle Bin. Back up the local config and runtime directory first if you want to retain pairing. Disable the specific Serve HTTPS route in an Administrator terminal.
 
 ```powershell
 tailscale serve --https=10000 off

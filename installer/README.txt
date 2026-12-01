@@ -1,14 +1,15 @@
-Private Server Public for Windows 10/11 x64
+Private Server Universal for Windows 10 22H2 / Windows 11 x64
 
-1. Install Node.js LTS, Tailscale, and Microsoft Edge WebView2 Runtime.
-2. Enable MagicDNS and HTTPS certificates on your tailnet. Allow only your
-   approved devices to reach the host's HTTPS port.
-3. In an Administrator PowerShell run:
-   tailscale serve --bg --https=10000 http://127.0.0.1:4872
-4. Run Setup.cmd from this extracted directory in your ordinary Windows session.
-5. Pair the Android or Windows client using the address and code on the host.
+Verify the ZIP SHA-256, then extract all the files.
+Sign in to Tailscale and enable MagicDNS, HTTPS certificates and Run Unattended.
+Allow only your devices to reach the private Serve route. Keep Funnel off.
+From Administrator PowerShell, prepare the private route:
+    tailscale serve --bg --https=10000 http://127.0.0.1:4872
 
-Use app/README.md or app/README.ar.md for more details.
-Uninstall.cmd stops startup tasks and moves the installation to the Recycle Bin.
-Disable the Serve route from Administrator PowerShell using:
-   tailscale serve --https=10000 off
+Run Setup.cmd in your normal Windows session. Setup verifies and installs Node.js LTS
+for your account and asks for one administrator approval to install the lock-screen
+service and the before-sign-in task. The setup dialog shows the address and pairing code.
+Run Uninstall.cmd to remove the service and tasks, then disable the matching Serve route.
+
+See app/README.md for the full instructions.
+الدليل العربي موجود في app/README.ar.md.

@@ -64,7 +64,9 @@ export class DesktopResume {
         (!this.response && !(this.detachedUntil > this.now()))) {
       throw failure(410, 'Desktop session cannot be resumed.')
     }
-    if (this.response) throw failure(409, 'Previous desktop connection still active.')
+    // A valid token and the original device's signature authorize replacing the old socket.
+    // After a network switch, that socket can still appear open on the server.
+    if (this.response) this.detach()
     this.tokens.clear()
     this.attach(response, headers)
   }

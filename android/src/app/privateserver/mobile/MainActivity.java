@@ -26,6 +26,7 @@ public final class MainActivity extends LocalizedActivity {
     // Server error text used to decide when to offer pairing.
     private static final String SERVER_NOT_PAIRED = "غير مقترن";
     private static final int PAGE_LIMIT = 200;
+    private static final int REQ_UAC_NOTIFICATIONS = 202;
     private static final int REQ_TAILNET_NOTIFICATIONS = 203;
     private final ExecutorService workers = Executors.newFixedThreadPool(4);
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -46,7 +47,7 @@ public final class MainActivity extends LocalizedActivity {
     private TextView emptyNotice, countSummary, sortButton, viewModeButton;
     private EditText searchInput;
     private JSONObject selection;
-    private String uploadRoot, uploadPath, uploadAddress, downloadAddress;
+    private String uploadRoot, uploadPath, uploadAddress, downloadAddress, uacPermissionAddress;
     private int generation, completed, connectionAttempt;
     private final Runnable debouncedSearch = () -> loadPage(0, false);
     private final BroadcastReceiver changes = new BroadcastReceiver() {
@@ -75,6 +76,7 @@ public final class MainActivity extends LocalizedActivity {
             uploadPath = state.getString("uploadPath");
             uploadAddress = state.getString("uploadAddress");
             downloadAddress = state.getString("downloadAddress");
+            uacPermissionAddress = state.getString("uacPermissionAddress");
             try { selection = new JSONObject(state.getString("selection", "")); } catch (Exception ignored) {}
         }
         if (getIntent().getBooleanExtra("transfers", false)) page = "jobs";
@@ -109,7 +111,7 @@ public final class MainActivity extends LocalizedActivity {
 
     @Override protected void onResume() {
         super.onResume();
-        LaptopAlerts.resume(this);
+        UacAlerts.resume(this);
         if (!address.equals(AppSettings.currentLaptop())) {
             reconnectToCurrent();
             firstResume = false;
@@ -125,6 +127,7 @@ public final class MainActivity extends LocalizedActivity {
         bundle.putString("address",address);
         bundle.putString("uploadRoot",uploadRoot); bundle.putString("uploadPath",uploadPath);
         bundle.putString("uploadAddress",uploadAddress); bundle.putString("downloadAddress",downloadAddress);
+        bundle.putString("uacPermissionAddress",uacPermissionAddress);
         if (selection != null) bundle.putString("selection",selection.toString());
     }
 
@@ -1449,7 +1452,7 @@ public final class MainActivity extends LocalizedActivity {
                 prompt(getString(R.string.rename), laptop.name, getString(R.string.laptop_name), getString(R.string.save), name -> {
                     if (AppSettings.laptop(laptop.address) == null) return;
                     AppSettings.saveLaptop(laptop.address, name, laptop.address, false);
-                    LaptopAlerts.resume(this);
+                    UacAlerts.resume(this);
                     render();
                 });
             } else {
@@ -1497,6 +1500,7 @@ public final class MainActivity extends LocalizedActivity {
                 if (AppSettings.laptop(laptop.address) == null) return;
                 String next = AppSettings.laptopAddress(value);
                 AppSettings.saveLaptop(laptop.address, laptop.name, next, false);
+                if (!next.equals(laptop.address)) UacAlerts.disable(this, laptop.address);
                 reconnectToCurrent();
             } catch (Exception error) { toast(Remote.explain(this, error)); }
         });
@@ -1581,6 +1585,8 @@ public final class MainActivity extends LocalizedActivity {
         settingRow(list,"test",getString(R.string.test_connection),getString(R.string.test_connection_hint),this::testConnection);
         settingRow(list,"lock",getString(R.string.connection_security),DeviceAuth.paired(address) ? getString(R.string.paired_with_device_key) : getString(R.string.not_paired_with_device_key),
             () -> closeSettings(this::securityMenu));
+        toggleRow(list, getString(R.string.uac_alert_channel), getString(R.string.uac_alert_setting_hint),
+            UacAlerts.enabled(address) && UacAlerts.allowed(this), this::toggleUacAlerts);
         String version = "";
         try { version = getPackageManager().getPackageInfo(getPackageName(),0).versionName; } catch (Exception ignored) {}
         space(list,10);
@@ -1591,14 +1597,35 @@ public final class MainActivity extends LocalizedActivity {
         dialog(settingsDialog);
     }
 
+    private void toggleUacAlerts(boolean enabled) {
+        if (!enabled) {
+            UacAlerts.disable(this, address);
+        } else if (!trustedPhone || !DeviceAuth.paired(address)) {
+            closeSettings(() -> toast(getString(R.string.uac_alert_pair_first)));
+        } else if (!UacAlerts.allowed(this)) {
+            uacPermissionAddress = address;
+            closeSettings(() -> requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, REQ_UAC_NOTIFICATIONS));
+        } else {
+            UacAlerts.enable(this, address);
+        }
+    }
+
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
-        if (request == 201 || request == REQ_TAILNET_NOTIFICATIONS) LaptopAlerts.resume(this);
+        if (request == 201 || request == REQ_TAILNET_NOTIFICATIONS) {
+            UacAlerts.resume(this);
+            return;
+        }
+        if (request != REQ_UAC_NOTIFICATIONS) return;
+        String endpoint = uacPermissionAddress;
+        uacPermissionAddress = null;
+        if (UacAlerts.allowed(this) && endpoint != null && AppSettings.laptop(endpoint) != null && DeviceAuth.paired(endpoint)) UacAlerts.enable(this, endpoint);
+        else toast(getString(R.string.uac_alert_need_permission));
     }
 
     private void startTrustedNotifications() {
-        if (LaptopAlerts.allowed(this)) {
-            LaptopAlerts.resume(this);
+        if (UacAlerts.allowed(this)) {
+            UacAlerts.resume(this);
         } else if (!getPreferences(0).getBoolean("notificationsAsked", false) && hasWindowFocus()) {
             getPreferences(0).edit().putBoolean("notificationsAsked", true).apply();
             requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, REQ_TAILNET_NOTIFICATIONS);
@@ -1711,7 +1738,7 @@ public final class MainActivity extends LocalizedActivity {
                 dialog(dialogBuilder().setTitle(getString(R.string.paired))
                     .setMessage(getString(result.trusted ? R.string.paired_fingerprint_trusted : R.string.paired_fingerprint_untrusted, result.compare))
                     .setPositiveButton(getString(R.string.ok),null).create());
-                LaptopAlerts.resume(this);
+                UacAlerts.resume(this);
                 if (endpoint.equals(address)) { status = ""; connect(); }
             },this::toast);
         });
@@ -1722,7 +1749,7 @@ public final class MainActivity extends LocalizedActivity {
         DesktopKeys.remove(this, endpoint);
         DesktopKeys.remove(this, endpoint + "#windows-server");
         DesktopKeys.remove(this, endpoint + "#windows-credentials");
-        LaptopAlerts.resume(this);
+        UacAlerts.disable(this, endpoint);
     }
 
     private void toast(String value) { if (!isFinishing()) Toast.makeText(this,value,Toast.LENGTH_LONG).show(); }

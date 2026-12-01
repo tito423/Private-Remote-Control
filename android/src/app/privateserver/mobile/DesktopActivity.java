@@ -81,6 +81,7 @@ public final class DesktopActivity extends LocalizedActivity {
     private static final String SERVER_PAIRING = "اقتران";
     private static final String SERVER_CANCELLED = "إلغاء";
     private static final String SERVER_DENIED = "رفض";
+    private static final String SERVER_SCREEN_START_FAILED = "تعذّر بدء بث شاشة ويندوز";
     private static final String SERVER_VIEW_ONLY = "العرض فقط";
     private static final int MAX_CLIPBOARD_TEXT_BYTES = 1024 * 1024;
     private static final int MAX_CLIPBOARD_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -108,6 +109,7 @@ public final class DesktopActivity extends LocalizedActivity {
     private String phoneDevice;
     private boolean phoneViewOnly = true;
     private final ExecutorService phoneInput = Executors.newSingleThreadExecutor();
+    private String uacPrompt;
     private String key = "";
     private String session = "";
     private JSONArray screens = new JSONArray();
@@ -218,8 +220,35 @@ public final class DesktopActivity extends LocalizedActivity {
         try { windows = new JSONObject(DesktopKeys.get(this, remote.base + "#windows-server")); }
         catch (Exception ignored) {}
         registerNetworkWatcher();
-        if (key.isEmpty() && !DeviceAuth.paired(remote.base)) showPair("");
+        uacPrompt = getIntent().getStringExtra(UacAlerts.EXTRA_PROMPT);
+        if (uacPrompt != null) {
+            if (!DeviceAuth.paired(remote.base)) {
+                toast(getString(R.string.uac_alert_expired));
+                finish();
+                return;
+            }
+            showDesktop();
+            screenId = -1;
+            begin();
+        } else if (key.isEmpty() && !DeviceAuth.paired(remote.base)) showPair("");
         else { showDesktop(); loadScreens(); }
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        String prompt = intent.getStringExtra(UacAlerts.EXTRA_PROMPT);
+        if (prompt == null || remote == null || phoneRelay != null) return;
+        setIntent(intent);
+        if (!remote.base.equals(intent.getStringExtra("address"))) {
+            recreate();
+        } else if (session.isEmpty() && !viewOnly && DeviceAuth.paired(remote.base)) {
+            stopped = false;
+            userDisconnected = false;
+            uacPrompt = prompt;
+            screenId = -1;
+            if (surface == null) showDesktop();
+            begin();
+        }
     }
 
     @Override protected void onStart() {
@@ -617,7 +646,7 @@ public final class DesktopActivity extends LocalizedActivity {
         controls.addView(action(getString(R.string.displays), false, this::monitors));
         controls.addView(action(getString(R.string.quality), false, this::qualities));
         controls.addView(action(getString(R.string.shortcuts), false, this::shortcuts));
-        if (windows != null) controls.addView(action(getString(R.string.windows_sign_in), true, this::windowsSignIn));
+        controls.addView(action(getString(R.string.windows_sign_in), true, this::windowsSignIn));
 
         HorizontalScrollView desktopTools = new HorizontalScrollView(this);
         desktopTools.setHorizontalScrollBarEnabled(false);
@@ -1137,7 +1166,7 @@ public final class DesktopActivity extends LocalizedActivity {
         ui.post(() -> {
             if (isDestroyed() || clipboardManager == null) return;
             suppressNextLocalClip = true;
-            Uri uri = SharedPreview.createClipboardImage(this,png);
+            Uri uri = SharedPreview.createClipboardImage(this, png);
             clipboardManager.setPrimaryClip(ClipData.newUri(getContentResolver(), getString(R.string.image_from_computer), uri));
             toast(getString(R.string.computer_clipboard_image_synced));
         });
@@ -1641,13 +1670,15 @@ public final class DesktopActivity extends LocalizedActivity {
         if (resume) resumeInFlight = true;
         final String resumeId = resumeSession, proof = resumeToken;
         final int id = generation, monitor = screenId, mode = quality;
+        final String prompt = uacPrompt;
         final boolean wantClip = clipboardToggledExplicitly ? clipboardSyncEnabled : true;
         network.execute(() -> {
             HttpURLConnection connection = null;
+            boolean streamStarted = false;
             try {
                 String path = "/api/desktop/stream?monitor=" + monitor + "&quality=" + mode
                     + "&cursor=local&v=2&clipboard=" + (wantClip ? "1" : "0")
-                    + (viewOnly ? "&viewOnly=1" : "") + "&resume=1";
+                    + (viewOnly ? "&viewOnly=1" : "") + (prompt == null ? "&resume=1" : "&uac=" + Uri.encode(prompt));
                 if (phone) {
                     connection = phoneRelay.viewer(phoneDevice, phoneViewOnly);
                 } else if (resume) {
@@ -1656,7 +1687,7 @@ public final class DesktopActivity extends LocalizedActivity {
                 } else {
                     connection = remote.connection("GET", path);
                     connection.setRequestProperty("X-Desktop-Key", key);
-                    connection.setReadTimeout(0);
+                    connection.setReadTimeout(AppSettings.timeout(48000));
                 }
                 if (id != generation) return;
                 streamConnection = connection;
@@ -1667,8 +1698,17 @@ public final class DesktopActivity extends LocalizedActivity {
                         return;
                     }
                 }
+                if (prompt != null && connection.getResponseCode() == 410) {
+                    ui.post(() -> {
+                        if (id != generation) return;
+                        uacPrompt = null;
+                        status.setText(R.string.uac_alert_expired);
+                    });
+                    return;
+                }
                 if (phone) phoneRelay.requireOk(connection);
                 else Remote.requireOk(connection);
+                streamStarted = true;
                 String ticket = connection.getHeaderField("X-Desktop-Session");
                 if (ticket == null) throw new AppError(R.string.invalid_screen_session);
                 boolean headerTrusted = "1".equals(connection.getHeaderField("X-Desktop-Trusted"));
@@ -1681,6 +1721,7 @@ public final class DesktopActivity extends LocalizedActivity {
                 lastStreamPacket = SystemClock.elapsedRealtime();
                 ui.post(() -> {
                     if (id != generation) return;
+                    uacPrompt = null;
                     session = ticket;
                     if (phone) {
                         status.setText(R.string.phone_view_active);
@@ -1770,6 +1811,9 @@ public final class DesktopActivity extends LocalizedActivity {
                     }
                 }
             } catch (Exception error) {
+                final boolean windowsStartupFailed = !phone && !resume && !streamStarted &&
+                    (error instanceof java.net.SocketTimeoutException ||
+                        Remote.errorMatches(this, error, SERVER_SCREEN_START_FAILED));
                 ui.post(() -> {
                     if (id == generation) {
                         session = "";
@@ -1783,7 +1827,9 @@ public final class DesktopActivity extends LocalizedActivity {
                         }
                         suspendStream();
                         String msg = error instanceof java.io.EOFException ? getString(R.string.session_closed_from_windows) : Remote.explain(this, error);
-                        if (!recovering && Remote.errorMatches(this, error, SERVER_CANCELLED, SERVER_DENIED, SERVER_PAIRING)) {
+                        if (windowsStartupFailed && !rebootWaiting) {
+                            status.setText(getString(R.string.manual_reconnect_hint, msg));
+                        } else if (!recovering && Remote.errorMatches(this, error, SERVER_CANCELLED, SERVER_DENIED, SERVER_PAIRING)) {
                             status.setText(msg);
                         } else {
                             scheduleReconnect(msg);
@@ -2168,7 +2214,7 @@ public final class DesktopActivity extends LocalizedActivity {
 
     private void shortcuts() {
         final String[] labels = {
-            getString(R.string.shortcut_switch_window), getString(R.string.shortcut_lock_windows), getString(R.string.shortcut_task_manager),
+            getString(R.string.shortcut_secure_attention), getString(R.string.shortcut_switch_window), getString(R.string.shortcut_lock_windows), getString(R.string.shortcut_task_manager),
             getString(R.string.key_enter), getString(R.string.key_escape), getString(R.string.key_tab), getString(R.string.key_backspace), getString(R.string.key_delete), getString(R.string.key_insert), getString(R.string.key_print_screen),
             getString(R.string.key_home), getString(R.string.key_end), getString(R.string.key_page_up), getString(R.string.key_page_down),
             getString(R.string.shortcut_select_all), getString(R.string.shortcut_copy), getString(R.string.shortcut_paste), getString(R.string.shortcut_cut), getString(R.string.shortcut_undo),
@@ -2176,7 +2222,7 @@ public final class DesktopActivity extends LocalizedActivity {
             getString(R.string.key_win), getString(R.string.paste_phone_clipboard),
         };
         final int[][] values = {
-            { 9, 4 }, { -2, 0 }, { 27, 1 | 2 },
+            { -1, 0 }, { 9, 4 }, { -2, 0 }, { 27, 1 | 2 },
             { 13, 0 }, { 27, 0 }, { 9, 0 }, { 8, 0 }, { 46, 0 }, { 45, 0 }, { 44, 0 },
             { 36, 0 }, { 35, 0 }, { 33, 0 }, { 34, 0 },
             { 65, 2 }, { 67, 2 }, { 86, 2 }, { 88, 2 }, { 90, 2 },
@@ -2185,7 +2231,10 @@ public final class DesktopActivity extends LocalizedActivity {
         new AlertDialog.Builder(this).setTitle(getString(R.string.windows_shortcuts)).setItems(labels, (dialog, index) -> {
             if (index < values.length) {
                 int vk = values[index][0], mods = values[index][1];
-                if (vk == -2) {
+                if (vk == -1) {
+                    if (rdp != null) rdp.sendCtrlAltDel();
+                    else if (!session.isEmpty() && !viewOnly) sendControl(Remote.object("session", session, "op", "sas"), null);
+                } else if (vk == -2) {
                     sendLockNow();
                 } else {
                     press(vk, mods);
@@ -2312,14 +2361,14 @@ public final class DesktopActivity extends LocalizedActivity {
         float startSpan, lastSpan, focusX, focusY, startFocusX, startFocusY;
         float startOtherX, startOtherY;
         long downAt, tapAt;
-        boolean tracking, dragging, moved, twoFingerGesture, twoFingerTap, longPressed, secondTap, tapPending;
+        boolean tracking, dragging, moved, multiTouch, twoFingerTap, longPressed, secondTap, tapPending;
         TwoFinger twoFinger = TwoFinger.UNDECIDED;
         VelocityTracker touchVelocity;
         float touchWheelX, touchWheelY, touchMenuX, touchMenuY;
         float flingX, flingY;
         long scrollXAt, scrollYAt, flingAt;
         final Runnable longPress = () -> {
-            if (!tracking || moved || twoFingerGesture || secondTap) return;
+            if (!tracking || moved || multiTouch || secondTap) return;
             if (pointerMode == PointerMode.TOUCH) {
                 if (!canPoint()) return;
                 move(lastX, lastY);
@@ -2501,7 +2550,7 @@ public final class DesktopActivity extends LocalizedActivity {
             stopTouchFling();
             recycleTouchVelocity();
             releaseDrag();
-            tracking = twoFingerGesture = tapPending = secondTap = false;
+            tracking = multiTouch = tapPending = secondTap = false;
         }
 
         private void sendPendingTap(boolean restorePosition) {
@@ -2763,7 +2812,7 @@ public final class DesktopActivity extends LocalizedActivity {
                     }
                     firstX = lastX = x; firstY = lastY = y;
                     downAt = event.getEventTime();
-                    moved = twoFingerGesture = longPressed = false;
+                    moved = multiTouch = longPressed = false;
                     tracking = canPoint() && (pointerMode == PointerMode.MOUSE || frameRect.contains(x, y));
                     secondTap = tracking && tapPending && downAt - tapAt <= ViewConfiguration.getDoubleTapTimeout()
                         && !beyondSlop(x, y, tapFingerX, tapFingerY, doubleTapSlop);
@@ -2782,9 +2831,9 @@ public final class DesktopActivity extends LocalizedActivity {
                     removeCallbacks(longPress);
                     recycleTouchVelocity();
                     releaseDrag();
-                    twoFingerTap = !twoFingerGesture && tracking && !moved
+                    twoFingerTap = !multiTouch && tracking && !moved
                         && (pointerMode == PointerMode.MOUSE || touch && !longPressed) && event.getPointerCount() == 2;
-                    twoFingerGesture = true;
+                    multiTouch = true;
                     scrollAt = fingerCenterY(event);
                     if (event.getPointerCount() == 2) {
                         startSpan = lastSpan = Math.max(1, span(event));
@@ -2811,14 +2860,14 @@ public final class DesktopActivity extends LocalizedActivity {
                     return true;
                 case MotionEvent.ACTION_MOVE:
                     if (touchVelocity != null) touchVelocity.addMovement(event);
-                    if (!twoFingerGesture) moveSingle(x, y, event.getEventTime());
+                    if (!multiTouch) moveSingle(x, y, event.getEventTime());
                     else if (event.getPointerCount() > 1) moveGesture(event);
                     else if (beyondSlop(x, y, lastX, lastY, touchSlop)) twoFingerTap = false;
                     return true;
                 case MotionEvent.ACTION_UP:
                     removeCallbacks(longPress);
                     long elapsed = event.getEventTime() - downAt;
-                    if (twoFingerGesture) {
+                    if (multiTouch) {
                         if (twoFingerTap && elapsed < (touch ? TOUCH_LONG_PRESS_MS : LONG_PRESS_MS)
                                 && !beyondSlop(x, y, lastX, lastY, touchSlop)) {
                             if (touch) {
@@ -2843,7 +2892,7 @@ public final class DesktopActivity extends LocalizedActivity {
                             }
                         }
                     }
-                    tracking = twoFingerGesture = false;
+                    tracking = multiTouch = false;
                     return true;
                 case MotionEvent.ACTION_CANCEL:
                     cancelGesture();

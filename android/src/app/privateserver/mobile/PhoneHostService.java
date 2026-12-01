@@ -35,9 +35,6 @@ public final class PhoneHostService extends Service {
     private static final String CHANNEL = "phone-host-sharing";
     private static final String STOP = "app.privateserver.mobile.PHONE_HOST_STOP";
     private static final int NOTIFICATION = 804;
-    static final String FROM_BOOT = "from-boot";
-    private static final long SHOT_INTERVAL_MS = 340;
-    private static final long AUTO_CONSENT_MS = 8000;
     private static PhoneHostService current;
     private static Runnable observer;
 
@@ -67,9 +64,8 @@ public final class PhoneHostService extends Service {
         final String viewer;
         final AtomicReference<byte[]> latest = new AtomicReference<>();
         volatile boolean approved;
-        volatile boolean unattended; // accessibility screenshots, no MediaProjection
+        volatile boolean revoked;
         volatile boolean viewOnly = true;
-        int quality = PhoneHostFrames.INITIAL_QUALITY; // capture worker only
         PhoneHostProjection projection; // capture worker only
 
         Capture(Link link, String viewer) {
@@ -80,7 +76,7 @@ public final class PhoneHostService extends Service {
 
     private final BroadcastReceiver screenOff = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
-            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction()) && !control()) stopHosting(true);
+            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction()) && (capture != null || deciding != null)) stopHosting(true);
         }
     };
 
@@ -88,10 +84,9 @@ public final class PhoneHostService extends Service {
     static void unobserve(Runnable callback) { if (observer == callback) observer = null; }
     static PhoneHostService active() { return current; }
     String pendingId() { return pending == null ? null : pending.optString("id"); }
-    String viewerDevice() { return pending == null ? null : pending.optString("deviceId", null); }
     String viewerName() { return pending == null ? "" : pending.optString("name"); }
     boolean deciding() { return deciding != null; }
-    boolean sharing() { return capture != null && capture.approved; }
+    boolean sharing() { return capture != null && capture.approved && !capture.revoked; }
     boolean online() { return link != null; }
 
     static boolean canNotify(Context context) {
@@ -118,7 +113,7 @@ public final class PhoneHostService extends Service {
         address = intent.getStringExtra(PhoneRelayClient.ADDRESS);
         try {
             client = new PhoneRelayClient(address);
-            if (!canNotify(this) || (!screenAvailable() && !control())) throw new IllegalStateException();
+            if (!canNotify(this)) throw new IllegalStateException();
             PhoneHostTrust.remember(this, address);
             foreground(false);
             IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
@@ -255,94 +250,15 @@ public final class PhoneHostService extends Service {
         if (capture != null && !capture.viewer.equals(viewerId)) releaseCapture();
         if (!canNotify(this)) { stopHosting(); return; }
         updateNotice();
-        if (viewer != null && !viewer.optBoolean("approved") && deciding == null && capture == null && control() &&
-                PhoneHostTrust.trusted(this, viewer.optString("deviceId"))) {
-            autoShare(viewerId);
-        }
     }
 
-    // ---------- trusted viewer, no one at this phone ----------
-
-    static boolean control() {
-        PhoneControlService service = PhoneControlService.active();
-        return service != null;
-    }
-
-    private void autoShare(String viewer) {
-        deciding = viewer;
-        notifyObserver();
-        if (screenAvailable()) {
-            // Full-speed capture: ask Android, and let our accessibility service press «Start now» for our app only.
-            PhoneControlService.armConsent();
-            try {
-                startActivity(new Intent(this, PhoneHostSettingsActivity.class)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    .putExtra(PhoneRelayClient.ADDRESS, address)
-                    .putExtra(PhoneHostSettingsActivity.AUTO_VIEWER, viewer));
-            } catch (RuntimeException error) {
-                PhoneControlService.disarmConsent();
-            }
-            ui.postDelayed(() -> autoFallback(viewer), AUTO_CONSENT_MS);
-        } else {
-            autoFallback(viewer);
-        }
-    }
-
-    /** No projection (locked screen, dialog not pressed, or refused by Android): use accessibility screenshots. */
-    void autoFallback(String viewer) {
-        PhoneControlService.disarmConsent();
-        if (capture != null || !matchesPending(viewer) || !viewer.equals(deciding)) return;
-        if (!PhoneControlService.canScreenshot()) { refuse(viewer); return; }
-        Capture session = new Capture(link, viewer);
-        session.unattended = true;
-        session.viewOnly = pending.optBoolean("viewOnly", true);
-        capture = session;
-        captureWorker.post(() -> shoot(session));
-        network.execute(() -> confirm(session));
-    }
-
-    private void switchToScreenshots(Capture old) {
-        if (capture != old || !old.approved || !PhoneControlService.canScreenshot()) { stopHosting(!screenAvailable()); return; }
-        Capture session = new Capture(old.link, old.viewer);
-        session.unattended = true;
-        session.viewOnly = old.viewOnly;
-        session.approved = true;
-        captureWorker.post(() -> { if (old.projection != null) old.projection.close(); });
-        capture = session;
-        captureWorker.post(() -> shoot(session));
-    }
-
-    private void shoot(Capture session) {
-        if (!running || capture != session) return;
-        PhoneControlService service = PhoneControlService.active();
-        if (service == null) { ui.post(() -> { if (capture == session) stopHosting(); }); return; }
-        service.screenshot(captureWorker::post, shot -> {
-            if (shot != null) {
-                if (capture == session && session.approved) queueFrame(session, encode(session, shot));
-                else shot.recycle();
-            }
-            captureWorker.postDelayed(() -> shoot(session), SHOT_INTERVAL_MS);
-        });
-    }
-
-    private static byte[] encode(Capture session, android.graphics.Bitmap shot) {
-        int width = shot.getWidth(), height = shot.getHeight(), longest = Math.max(width, height);
-        int scaledWidth = PhoneHostFrames.scaledEdge(width, longest), scaledHeight = PhoneHostFrames.scaledEdge(height, longest);
-        android.graphics.Bitmap scaled = scaledWidth == width && scaledHeight == height ? shot
-            : android.graphics.Bitmap.createScaledBitmap(shot, scaledWidth, scaledHeight, true);
-        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(256 * 1024);
-        scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, session.quality, out);
-        if (scaled != shot) scaled.recycle();
-        shot.recycle();
-        byte[] jpeg = out.toByteArray();
-        session.quality = PhoneHostFrames.nextQuality(session.quality, jpeg.length);
-        return jpeg;
-    }
+    static boolean control() { return PhoneControlService.active() != null; }
 
     private void apply(Link connected, org.json.JSONArray input) {
         Capture session = capture;
         PhoneControlService service = PhoneControlService.active();
-        if (!running || link != connected || session == null || !session.approved || session.viewOnly || service == null) return;
+        if (!running || link != connected || session == null || !session.approved || session.revoked || session.viewOnly ||
+                service == null || !screenAvailable() || !canNotify(this)) return;
         for (int index = 0; index < input.length(); index++) {
             try { service.perform(input.getJSONObject(index)); }
             catch (Exception ignored) { /* one bad event does not end the session */ }
@@ -387,8 +303,11 @@ public final class PhoneHostService extends Service {
     }
 
     void share(String viewer, int result, Intent data) {
-        PhoneControlService.disarmConsent();
-        if (!matchesPending(viewer) || !viewer.equals(deciding) || !screenAvailable() || capture != null) return;
+        if (!matchesPending(viewer) || !viewer.equals(deciding) || capture != null) return;
+        if (result != android.app.Activity.RESULT_OK || data == null || !screenAvailable() || !canNotify(this)) {
+            refuse(viewer);
+            return;
+        }
         Capture session = new Capture(link, viewer);
         session.viewOnly = pending.optBoolean("viewOnly", true);
         try {
@@ -407,14 +326,14 @@ public final class PhoneHostService extends Service {
         try {
             session.projection = PhoneHostProjection.start(this, permission, captureWorker, new PhoneHostProjection.Listener() {
                 @Override public void onJpeg(byte[] jpeg) {
-                    if (capture == session && session.approved) queueFrame(session, jpeg);
+                    if (capture == session && session.approved && !session.revoked) queueFrame(session, jpeg);
                 }
 
                 @Override public void onStopped() {
+                    session.revoked = true;
                     ui.post(() -> {
                         if (capture != session) return;
-                        if (control()) switchToScreenshots(session);
-                        else stopHosting(!screenAvailable());
+                        stopHosting(!screenAvailable());
                     });
                 }
             });
@@ -428,7 +347,7 @@ public final class PhoneHostService extends Service {
 
     private void confirm(Capture session) {
         try {
-            if (capture != session || session.link.closing.get()) return;
+            if (capture != session || session.revoked || session.link.closing.get()) return;
             client.decision(session.link.id, session.viewer, true);
             session.approved = true;
             ui.post(() -> { if (capture == session) updateNotice(); });
@@ -451,7 +370,7 @@ public final class PhoneHostService extends Service {
         }
         network.execute(() -> {
             try {
-                if (capture == session && !session.link.closing.get() && (session.unattended || screenAvailable()) &&
+                if (capture == session && session.approved && !session.revoked && !session.link.closing.get() && screenAvailable() &&
                         canNotify(this)) {
                     client.frame(session.link.id, session.viewer, jpeg);
                 } else {
@@ -470,6 +389,7 @@ public final class PhoneHostService extends Service {
         Capture prior = capture;
         capture = null;
         if (prior == null) return;
+        prior.revoked = true;
         prior.latest.set(null);
         captureWorker.post(() -> { if (prior.projection != null) prior.projection.close(); });
         if (running) {

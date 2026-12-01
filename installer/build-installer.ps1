@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$WindowsOutput)
+param([string]$WindowsOutput, [string]$CacheRoot = 'E:\psu-cache', [string]$AssetsPath)
 $ErrorActionPreference = 'Stop'
 $project = Split-Path $PSScriptRoot -Parent
 $releases = Join-Path $project 'release-out'
@@ -8,9 +8,9 @@ if (!(Test-Path -LiteralPath (Join-Path $WindowsOutput 'PrivateServer.exe') -Pat
     throw 'Publish the Windows app before packaging the installer.'
 }
 
-& (Join-Path $PSScriptRoot 'copy-runtime-notices.ps1') -WindowsOutput $WindowsOutput
+& (Join-Path $PSScriptRoot 'copy-runtime-notices.ps1') -WindowsOutput $WindowsOutput -AssetsPath $AssetsPath
 
-$staging = Join-Path $project ('runtime\installer-' + [Guid]::NewGuid().ToString('N'))
+$staging = Join-Path $CacheRoot ('installer-' + [Guid]::NewGuid().ToString('N'))
 $app = Join-Path $staging 'app'
 New-Item -ItemType Directory -Force -Path $app, (Join-Path $app 'desktop'), (Join-Path $app 'scripts'), $releases | Out-Null
 
@@ -19,7 +19,9 @@ foreach ($name in 'package.json', 'config.example.json', 'launch-windows.vbs', '
     Copy-Item -LiteralPath (Join-Path $project $name) -Destination $app
 }
 Copy-Item -LiteralPath (Join-Path $project 'licenses') -Destination $app -Recurse
-foreach ($name in 'desktop.mjs', 'session-host.mjs', 'resume.mjs') {
+foreach ($name in 'desktop.mjs', 'session-host.mjs', 'resume.mjs', 'uac-alerts.mjs', 'boot-server.mjs',
+    'setup-privileged.ps1', 'install-session-service.ps1', 'update-session-service.ps1', 'uninstall-session-service.ps1',
+    'session-service-install-paths.ps1', 'register-before-signin-task.ps1') {
     Copy-Item -LiteralPath (Join-Path $project "desktop\$name") -Destination (Join-Path $app 'desktop')
 }
 foreach ($name in 'setup.ps1', 'initialize.mjs') {
@@ -31,7 +33,7 @@ if (Test-Path -LiteralPath (Join-Path $project 'public')) {
 & (Join-Path $project 'desktop\build.ps1') -OutputPath (Join-Path $app 'runtime\desktop\PrivateServerDesktop.exe') | Out-Null
 Copy-Item -LiteralPath $WindowsOutput -Destination (Join-Path $staging 'windows') -Recurse
 
-foreach ($name in 'Setup.ps1', 'Setup.cmd', 'Uninstall.ps1', 'Uninstall.cmd', 'README.txt') {
+foreach ($name in 'Setup.ps1', 'Setup.cmd', 'Uninstall.ps1', 'Uninstall.cmd', 'Install-Node.ps1', 'README.txt') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $staging
 }
 $lines = Get-ChildItem -LiteralPath $staging -Recurse -File | Where-Object { $_.Extension -in '.exe', '.dll' } |

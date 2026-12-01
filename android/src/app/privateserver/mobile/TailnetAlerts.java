@@ -51,7 +51,7 @@ final class TailnetAlerts {
     }
 
     private void poll() {
-        while (!closed && LaptopAlerts.allowed(context) && DeviceAuth.paired(remote.base)) {
+        while (!closed && UacAlerts.allowed(context) && DeviceAuth.paired(remote.base)) {
             HttpURLConnection request = null;
             long delay = 10_000;
             try {
@@ -116,14 +116,14 @@ final class TailnetAlerts {
             .setContentTitle(title).setContentText(strings.getString(R.string.tailnet_alert_laptop, direction.unicodeWrap(laptop.name)))
             .setVisibility(Notification.VISIBILITY_PRIVATE).setOnlyAlertOnce(true)
             .addAction(action(strings, laptop.address, node, true)).addAction(action(strings, laptop.address, node, false));
-        LaptopAlerts.notify(context, tag, ALERT_ID, message.build());
+        UacAlerts.notify(context, tag, ALERT_ID, message.build());
     }
 
     private Notification.Action action(Context strings, String address, String node, boolean approve) {
         boolean confirm = approve && Build.VERSION.SDK_INT < 31;
         String action = approve ? SIGN : IGNORE;
         Intent target = new Intent(context, confirm ? ConfirmSign.class : DecisionReceiver.class)
-            .setAction(action).setData(LaptopAlerts.actionUri("tailnet", address, node, action))
+            .setAction(action).setData(UacAlerts.actionUri("tailnet", address, node, action))
             .putExtra(ADDRESS, address).putExtra(NODE, node);
         PendingIntent pending = confirm ? PendingIntent.getActivity(context, ALERT_ID, target, PendingIntent.FLAG_IMMUTABLE)
             : PendingIntent.getBroadcast(context, ALERT_ID, target, PendingIntent.FLAG_IMMUTABLE);
@@ -169,7 +169,7 @@ final class TailnetAlerts {
         int message = R.string.tailnet_alert_sign_failed;
         HttpURLConnection request = null;
         try {
-            if (!LaptopAlerts.unlocked(context)) {
+            if (!UacAlerts.unlocked(context)) {
                 message = R.string.uac_alert_secure_phone;
             } else {
                 request = new Remote(address).connection("POST", "/api/tailnet/sign");
@@ -179,7 +179,7 @@ final class TailnetAlerts {
                 request.setDoOutput(true);
                 request.setFixedLengthStreamingMode(body.length);
                 request.setRequestProperty("Content-Type", "application/json");
-                if (!valid(intent) || !LaptopAlerts.unlocked(context)) return;
+                if (!valid(intent) || !UacAlerts.unlocked(context)) return;
                 try (OutputStream output = request.getOutputStream()) { output.write(body); }
                 Remote.requireOk(request);
                 try (InputStream input = request.getInputStream()) {
@@ -195,7 +195,7 @@ final class TailnetAlerts {
             if (request != null) request.disconnect();
         }
         Context strings = AppSettings.localizedContext(context);
-        LaptopAlerts.notify(context, tag, RESULT_ID, new Notification.Builder(context, CHANNEL)
+        UacAlerts.notify(context, tag, RESULT_ID, new Notification.Builder(context, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_lock_idle_lock).setContentTitle(strings.getString(R.string.tailnet_alert_channel))
             .setContentText(strings.getString(message)).setVisibility(Notification.VISIBILITY_PRIVATE)
             .setTimeoutAfter(8000).setOnlyAlertOnce(true).build());

@@ -172,12 +172,147 @@ async function startStrictServer(t, extra = {}) {
   const configPath = extra.persistConfig ? path.join(env.base, 'test-config.json') : null
   if (configPath) await fs.writeFile(configPath, JSON.stringify(config))
   const server = await serve(config, { configPath,
-    tailnetCommand: extra.tailnetCommand,
+    tailnetCommand: extra.tailnetCommand, useWindowsDesktop: false,
+    uacSnapshot: extra.uacSnapshot, uacAnswer: extra.uacAnswer,
     production: extra.production === true,
   })
   t.after(() => new Promise((resolve) => server.close(resolve)))
   return { env, port, server, authState, configPath, pipePath: server.admin.pipePath, adminSecret: server.admin.secret }
 }
+
+test('UAC alerts require a signed trusted phone and never go to devices trusted after the prompt', async (t) => {
+  const generation = randomUUID().replaceAll('-', '')
+  const first = randomUUID().replaceAll('-', '')
+  const second = randomUUID().replaceAll('-', '')
+  const events = []
+  // Framing fixture for the pipe. The image route serves the exact bytes supplied by the helper.
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9])
+  let image
+  const answers = []
+  const { port, pipePath, adminSecret } = await startStrictServer(t, {
+    uacSnapshot: async () => ({ snapshot: { generation, events: [...events], image } }),
+    uacAnswer: async (id, answer) => {
+      answers.push({ id, answer })
+      return { result: 'ok' }
+    },
+  })
+  const admin = (method, route, body) => adminRequest(pipePath, adminSecret, method, route, body)
+  const route = '/api/desktop/uac-alerts'
+  async function pair(platform, trusted) {
+    const device = generateDevice()
+    const code = await admin('POST', '/admin/pair/create', { trustOnPair: trusted })
+    const paired = await loopbackTailscaleRequest({
+      port, method: 'POST', reqPath: '/api/auth/pair',
+      body: { code: code.data.code, publicKey: device.publicKeyPem, platform },
+    })
+    assert.equal(paired.status, 200)
+    const { deviceId } = paired.data
+    return {
+      id: deviceId,
+      async request(reqPath = route, method = 'GET', body = null, stream = false) {
+        const challenge = await loopbackTailscaleRequest({ port, method: 'POST', reqPath: '/api/auth/challenge' })
+        return signAndSend({ port, deviceId, device, reqPath, method, body, stream, nonce: challenge.data.nonce })
+      },
+    }
+  }
+  async function seen(id, phase) {
+    for (let count = 0; count < 100; count++) {
+      const { data } = await admin('GET', '/admin/logs?category=security')
+      if (data.logs.some((item) => item.meta?.promptId === id && item.meta?.phase === phase)) return
+      await new Promise((resolve) => setTimeout(resolve, 35))
+    }
+    assert.fail('The simulated UAC prompt was not audited')
+  }
+
+  const phone = await pair('android', false)
+  const guest = await pair('android', false)
+  const computer = await pair('windows', true)
+  const viewer = await pair('android', true)
+  assert.equal((await loopbackTailscaleRequest({ port, reqPath: route })).status, 403)
+  assert.equal((await phone.request()).status, 403)
+  assert.equal((await computer.request()).status, 403)
+  events.push({ id: first, phase: 'start', seq: 1 })
+  await seen(first, 'start')
+  assert.equal((await admin('POST', '/admin/devices/' + phone.id + '/trust', { trusted: true })).status, 200)
+  const initial = await phone.request()
+  assert.equal(initial.status, 200)
+  assert.deepEqual(initial.data.alerts, [])
+  const session = await phone.request('/api/auth/session', 'POST')
+  assert.equal(session.status, 200)
+  assert.equal((await loopbackTailscaleRequest({
+    port, reqPath: route, headers: { 'X-Device-Id': phone.id, 'X-Device-Session': session.data.token },
+  })).status, 403)
+
+  const waiting = phone.request(route + '?after=' + initial.data.cursor)
+  events.push({ id: first, phase: 'stop', seq: 2 }, { id: second, phase: 'start', seq: 3 })
+  const delivered = await waiting
+  assert.equal(delivered.status, 200)
+  assert.deepEqual(delivered.data.alerts, [{ id: second, program: null, publisher: null, image: null }])
+  assert.equal((await guest.request()).status, 403)
+  assert.equal((await computer.request()).status, 403)
+  assert.equal((await phone.request('/api/desktop/stream?monitor=0&quality=1&uac=' + first)).status, 410)
+  assert.equal((await guest.request('/api/desktop/stream?monitor=0&quality=1&uac=' + second)).status, 410)
+
+  const imagePath = route + '/image?id=' + second
+  const answer = (device, id, choice = 'no') => device.request(route + '/answer', 'POST', { id, answer: choice })
+  assert.equal((await phone.request(imagePath)).status, 404)
+  image = { id: second, program: 'Sample app', publisher: 'Verified publisher: Sample Ltd', jpeg: jpeg.toString('base64') }
+  const enriched = await phone.request(route + '?after=' + delivered.data.cursor)
+  assert.equal(enriched.status, 200)
+  assert.deepEqual(enriched.data.alerts, [{ id: second, program: image.program, publisher: image.publisher, image: imagePath }])
+  const picture = await phone.request(imagePath)
+  assert.equal(picture.status, 200)
+  assert.equal(picture.headers['content-type'], 'image/jpeg')
+  assert.equal(picture.headers['cache-control'], 'private, no-store')
+  assert.deepEqual(picture.raw, jpeg)
+
+  const late = await pair('android', true)
+  assert.equal((await late.request(imagePath)).status, 403)
+  assert.equal((await late.request()).data.alerts.length, 0)
+  assert.equal((await answer(late, second, 'yes')).status, 403)
+  assert.equal((await guest.request(imagePath)).status, 403)
+  assert.equal((await answer(guest, second, 'yes')).status, 403)
+  assert.equal((await answer(phone, first)).status, 410)
+  assert.equal((await answer(phone, second + '\n')).status, 400)
+  assert.equal((await answer(phone, second, 'YES')).status, 400)
+  const sessionHeaders = { 'X-Device-Id': phone.id, 'X-Device-Session': session.data.token }
+  assert.equal((await loopbackTailscaleRequest({ port, reqPath: imagePath, headers: sessionHeaders })).status, 403)
+  assert.equal((await loopbackTailscaleRequest({
+    port, method: 'POST', reqPath: route + '/answer', headers: sessionHeaders, body: { id: second, answer: 'yes' },
+  })).status, 403)
+
+  const viewing = await viewer.request('/api/desktop/stream?monitor=0&quality=1&viewOnly=1', 'GET', null, true)
+  try {
+    assert.equal(viewing.status, 200)
+    assert.equal((await viewer.request(imagePath)).status, 403)
+    assert.equal((await answer(viewer, second)).status, 403)
+  } finally {
+    viewing.close()
+  }
+  assert.deepEqual(answers, [])
+  assert.deepEqual((await answer(phone, second, 'yes')).data, { result: 'approved' })
+  assert.equal((await answer(phone, second)).status, 410)
+  assert.deepEqual(answers, [{ id: second, answer: 'yes' }])
+  await seen(second, 'answer')
+  const { data: log } = await admin('GET', '/admin/logs?category=security')
+  assert.ok(log.logs.some(({ meta }) => meta?.phase === 'answer' && meta?.deviceId === phone.id &&
+    meta.promptId === second && meta.answer === 'yes' && meta.result === 'approved'))
+  assert.ok(log.logs.some(({ meta }) => meta?.phase === 'answer' && meta?.deviceId === viewer.id && meta.result === 'forbidden'))
+  assert.ok(log.logs.every(({ meta }) => !meta || (!('jpeg' in meta) && !('program' in meta) && !('publisher' in meta))))
+  events.push({ id: second, phase: 'stop', seq: 4 })
+  image = undefined
+  await seen(second, 'stop')
+  assert.equal((await phone.request(imagePath)).status, 410)
+  assert.equal((await answer(phone, second)).status, 410)
+  const third = randomUUID().replaceAll('-', '')
+  events.push({ id: third, phase: 'start', seq: 5 })
+  await seen(third, 'start')
+  assert.deepEqual((await answer(phone, third)).data, { result: 'denied' })
+  assert.deepEqual(answers, [{ id: second, answer: 'yes' }, { id: third, answer: 'no' }])
+  await admin('POST', '/admin/devices/' + phone.id + '/trust', { trusted: false })
+  assert.equal((await phone.request()).status, 403)
+})
+
 
 test('Tailnet Lock approvals are explicit, signed, trusted, matched to fresh filtered peers and audited', async (t) => {
   const signer = 'tlpub:' + 'a'.repeat(64)
@@ -642,8 +777,11 @@ test('§8 + DECISIONS: untrusted approval (reject/timeout/approve), view-only en
   const untrustRes = await adminRequest(pipePath, adminSecret, 'POST', `/admin/devices/${paired.deviceId}/trust`, { trusted: false })
   assert.equal(untrustRes.status, 200)
   assert.equal(untrustRes.data.trusted, false)
-  for (let i = 0; i < 30 && !streamEnded; i++) await new Promise((r) => setTimeout(r, 25))
-  assert.equal(streamEnded, true, 'Untrusting device must kill live session immediately')
+  const afterUntrust = await adminRequest(pipePath, adminSecret, 'GET', '/admin/sessions')
+  assert.equal(afterUntrust.status, 200)
+  assert.equal(afterUntrust.data.sessions.length, 0, 'Untrusting must remove the live session before returning')
+  for (let i = 0; i < 120 && !streamEnded; i++) await new Promise((r) => setTimeout(r, 25))
+  assert.equal(streamEnded, true, 'The client must observe the closed stream')
 
   // Re-trust -> connects unattended (no approval prompt!), then REVOKE mid-session -> kills session + refuses further requests
   await adminRequest(pipePath, adminSecret, 'POST', `/admin/devices/${paired.deviceId}/trust`, { trusted: true })
@@ -677,8 +815,11 @@ test('§8 + DECISIONS: untrusted approval (reject/timeout/approve), view-only en
 
   const revokeRes = await adminRequest(pipePath, adminSecret, 'POST', `/admin/devices/${paired.deviceId}/revoke`)
   assert.equal(revokeRes.status, 200)
-  for (let i = 0; i < 30 && !stream2Ended; i++) await new Promise((r) => setTimeout(r, 25))
-  assert.equal(stream2Ended, true, 'Revoking device must kill live session immediately')
+  const afterRevokeStatus = await adminRequest(pipePath, adminSecret, 'GET', '/admin/sessions')
+  assert.equal(afterRevokeStatus.status, 200)
+  assert.equal(afterRevokeStatus.data.sessions.length, 0, 'Revocation must remove the live session before returning')
+  for (let i = 0; i < 120 && !stream2Ended; i++) await new Promise((r) => setTimeout(r, 25))
+  assert.equal(stream2Ended, true, 'The revoked client must observe the closed stream')
 
   const chAfterRevoke = (await loopbackTailscaleRequest({ port, method: 'POST', reqPath: '/api/auth/challenge' })).data.nonce
   const afterRevoke = await signAndSend({ port, deviceId: paired.deviceId, device: dev, reqPath: '/api/info', nonce: chAfterRevoke })

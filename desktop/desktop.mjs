@@ -7,10 +7,11 @@ import { once } from 'node:events'
 import { isIPv4 } from 'node:net'
 import { createInterface } from 'node:readline'
 import { pipeline } from 'node:stream/promises'
+import { setTimeout as delay } from 'node:timers/promises'
 import { failure } from '../files.mjs'
 import { makeAuth, makePairingCode } from '../auth.mjs'
 import { protectPath } from '../audit.mjs'
-import { desktopPackets } from './session-host.mjs'
+import { captureLockTransition, connectSessionHost, desktopPackets } from './session-host.mjs'
 import { DesktopResume } from './resume.mjs'
 
 const execute = promisify(execFile)
@@ -21,6 +22,7 @@ export const CLIPBOARD_TEXT_MAX_BYTES = 1024 * 1024 // 1 MB UTF-8
 export const CLIPBOARD_IMAGE_MAX_BYTES = 10 * 1024 * 1024 // 10 MB PNG
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
 const MAX_HISTORY_ENTRIES = 100
+const SCREEN_START_FAILED = 'تعذّر بدء بث شاشة ويندوز. / Could not start the Windows screen stream.'
 
 export function watchWindowsSignInPower({ binary, args = [], windows, audit }) {
   if (!binary || typeof windows?.host !== 'string' || !isIPv4(windows.host)) return
@@ -97,8 +99,13 @@ export function makeDesktop({
   approvalTimeoutMs = 30_000,
   hasExternalStopBar = () => false,
   testMode = false,
+  sessionHost,
+  onSecureViewer = () => {},
+  onSecureInput = () => {},
+  onViewOnly = () => {},
 }) {
   let active = null
+  let startingSession = null
   const approvals = new Map() // id -> { id, deviceId, deviceName, platform, shortFingerprint, monitor, quality, createdAt, expiresAt, resolve }
   let historyCache = null
   let historyWrites = Promise.resolve()
@@ -256,6 +263,7 @@ export function makeDesktop({
   }
 
   function terminateByDevice(deviceId, reason = 'revoked') {
+    if (startingSession?.deviceId === deviceId) startingSession.cancel.abort()
     for (const [id, pending] of approvals) {
       if (pending.deviceId === deviceId) {
         clearTimeout(pending.timer)
@@ -275,11 +283,21 @@ export function makeDesktop({
     return { ok: true }
   }
 
+  function dropLockScreen(session) {
+    session.cancelLockHandoff?.()
+    onViewOnly(session.deviceId)
+    if (session.process.closed) {
+      session.process.handoff = true
+      session.process.kill()
+    }
+  }
+
   function setViewOnly(sessionId, value) {
     if (!active || (sessionId && active.id !== sessionId)) throw failure(404, 'مفيش جلسة تحكم نشطة.')
     const session = active
     const changed = session.viewOnly !== (value === true)
     session.viewOnly = session.ownerViewOnly = value === true
+    if (session.viewOnly) dropLockScreen(session)
     if (changed) session.resume?.invalidate()
     const summary = sessionSummary(session)
     audit?.log('session', 'info', session.viewOnly ? 'تم تفعيل وضع العرض فقط للجلسة الحالية.' : 'تم السماح بالتحكم الكامل للجلسة الحالية.', {
@@ -645,14 +663,18 @@ export function makeDesktop({
     protoV2 = false,
     clipboard = true,
     signed = true,
+    requireSecure = false,
     resumable = false,
   } = {}) {
-    resumable = resumable && protoV2 && signed && Boolean(device.publicKey)
-    if (!await available()) throw failure(503, 'التحكم في الشاشة مش متفعّل على اللاب.')
+    resumable = resumable && protoV2 && signed && !requireSecure && Boolean(device.publicKey)
+    if (!await available()) {
+      console.warn('Desktop stream did not start: desktop-helper-unavailable')
+      throw failure(503, SCREEN_START_FAILED)
+    }
     if (!Number.isInteger(monitor) || monitor < -1 || monitor > 15 || !Number.isInteger(quality) || quality < 0 || quality > 3) {
       throw failure(400, 'اختيار الشاشة أو الجودة غير صالح.')
     }
-    if (active) throw failure(409, 'في جلسة تحكم مفتوحة بالفعل.')
+    if (active || startingSession) throw failure(409, 'في جلسة تحكم مفتوحة بالفعل.')
 
     let liveDevice = await auth.getDeviceById(device.id)
     if (!liveDevice) throw failure(403, 'تم إلغاء اقتران الجهاز.')
@@ -670,20 +692,70 @@ export function makeDesktop({
       effectiveTrusted = liveDevice.trusted === true
     }
 
-    if (active) throw failure(409, 'في جلسة تحكم مفتوحة بالفعل.')
+    if (active || startingSession) throw failure(409, 'في جلسة تحكم مفتوحة بالفعل.')
     if (response.destroyed) return
     const useExternalStopBar = hasExternalStopBar()
-    const helper = spawn(binary, [...args, 'stream', String(monitor), String(quality)], {
+    const spawnHelper = (monitor, quality, externalStopBar, watchLock = false) => spawn(binary, [...args, 'stream', String(monitor), String(quality)], {
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
       env: {
         ...process.env,
         PRIVATE_SERVER_LOCAL_CURSOR: localCursor ? '1' : '0',
-        PRIVATE_SERVER_EXTERNAL_STOPBAR: useExternalStopBar ? '1' : '0',
+        PRIVATE_SERVER_EXTERNAL_STOPBAR: externalStopBar ? '1' : '0',
         PRIVATE_SERVER_PROTO_V2: protoV2 ? '1' : '0',
+        PRIVATE_SERVER_LOCK_HANDOFF: watchLock === 'after-unlock' ? watchLock : watchLock ? '1' : '0',
       },
     })
     const sessionId = randomUUID()
+    const canUseSessionHost = signed && effectiveTrusted && !viewOnly &&
+      (sessionHost || (!testMode && process.platform === 'win32'))
+    let helper
+    let watchLock = false
+    // A control session runs in the SYSTEM helper on every desktop (like AnyDesk), so
+    // clicks reach elevated windows (Avast, installers, UAC). Falls back to the user
+    // helper when the service is missing or refuses.
+    let fullDesktop = false
+    let signIn = false
+    let sessionHostRefusal
+    async function openLockScreen(monitor, quality, externalStopBar, signal, full = false) {
+      const result = await connectSessionHost({ monitor, quality, localCursor, protoV2, externalStopBar, fullDesktop: full },
+        { ...sessionHost, signal })
+      if (result.refusal && !signal.aborted) audit?.log('security', 'warn', 'مسار شاشة القفل ما اتفتحش.', {
+        sessionId, deviceId: liveDevice.id, reason: result.refusal,
+      })
+      if (result.refusal && !signal.aborted) console.warn('Desktop session host refused: ' + result.refusal)
+      return result
+    }
+    if (canUseSessionHost) {
+      const cancel = new AbortController()
+      const abort = () => cancel.abort()
+      startingSession = { deviceId: liveDevice.id, cancel }
+      response.once('close', abort)
+      try {
+        const result = await openLockScreen(monitor, quality, useExternalStopBar, cancel.signal, !requireSecure)
+        helper = result.helper
+        fullDesktop = Boolean(helper) && result.fullDesktop === true
+        signIn = result.signIn === true
+        sessionHostRefusal = result.refusal
+        watchLock = result.ordinaryDesktop === true
+        if (response.destroyed || cancel.signal.aborted) {
+          helper?.kill()
+          if (!response.destroyed) throw failure(403, 'اتلغت صلاحية الجهاز قبل بدء الجلسة.')
+          return
+        }
+      } finally {
+        response.off('close', abort)
+        startingSession = null
+      }
+    }
+    if (requireSecure && !helper) throw failure(410, 'طلب صلاحية المسؤول خلص أو الشاشة المحمية مش متاحة.')
+    if (sessionHostRefusal === 'console-unavailable') throw failure(503, SCREEN_START_FAILED)
+    const waitForImage = Boolean(canUseSessionHost)
+    const lockScreen = Boolean(helper) && !fullDesktop
+    if (fullDesktop) audit?.log('security', 'info', 'التحكم شغال بصلاحية النظام (يوصل للنوافذ المرفوعة).', {
+      sessionId, deviceId: liveDevice.id,
+    })
+    helper ??= spawnHelper(monitor, quality, useExternalStopBar, watchLock)
     const session = {
       id: sessionId,
       process: helper,
@@ -708,21 +780,48 @@ export function makeDesktop({
       since: Date.now(),
       ended: false,
       historyRecorded: false,
+      secureFrame: false,
+      fullDesktop,
     }
     active = session
     let endReason = 'closed'
-    const sessionOutput = resumable ? desktopPackets(helper.stdout) : helper.stdout
-    const helperStatus = createInterface({ input: helper.stderr, crlfDelay: Infinity })
-    helper.stdin.on('error', () => {})
-    helperStatus.on('line', (line) => {
-      if (active !== session || (line !== 'PS_PRIVACY_ON' && line !== 'PS_PRIVACY_OFF')) return
-      session.privacyActive = line === 'PS_PRIVACY_ON'
-      audit?.emit('session-updated', sessionSummary(session))
-    })
-    const exited = once(helper, 'close').catch(() => [-1])
-    const starting = setTimeout(() => helper.kill(), 9000)
+    let helperStatus, exited, starting, output, switching, startupTimedOut
+    let lockScreenActive = lockScreen
+    function logLockScreen(phase) {
+      audit?.log('security', 'info', phase === 'start' ? 'بدأت جلسة سطح مكتب ويندوز المحمي.' : 'انتهت جلسة سطح مكتب ويندوز المحمي.', {
+        sessionId, deviceId: liveDevice.id, phase,
+      })
+    }
+    if (lockScreenActive) logLockScreen('start')
+    function attachHelper(child, watchLock = false) {
+      helper = session.process = child
+      output = watchLock ? captureLockTransition(child) : child.stdout
+      // A new response starts between complete desktop packets.
+      if ((resumable || waitForImage) && !watchLock && !child.closed) output = desktopPackets(output)
+      helper.stdin.on('error', () => {})
+      helperStatus = createInterface({ input: helper.stderr, crlfDelay: Infinity })
+      helperStatus.on('line', (line) => {
+        if (active !== session || (line !== 'PS_PRIVACY_ON' && line !== 'PS_PRIVACY_OFF')) return
+        session.privacyActive = line === 'PS_PRIVACY_ON'
+        audit?.emit('session-updated', sessionSummary(session))
+      })
+      exited = helper.closed ? helper.closed.then(() => [child.localStopped ? 6 : 0]) :
+        once(helper, 'close').catch(() => [-1])
+      starting = setTimeout(() => {
+        startupTimedOut = true
+        child.kill()
+      }, 9000)
+    }
+    attachHelper(helper, watchLock)
+    const clearSecureViewer = () => {
+      if (!session.secureFrame) return
+      session.secureFrame = false
+      onSecureViewer(null, session.id)
+    }
     const close = () => {
+      clearSecureViewer()
       if (active === session) active = null
+      switching?.abort()
       stopAudioForSession(session)
       helper.stdin.end()
       const grace = setTimeout(() => killHelper(session), 1200)
@@ -738,16 +837,112 @@ export function makeDesktop({
       } catch { terminateSession(session, 'device-changed') }
     }, 2000)
     try {
-      const chunks = sessionOutput[Symbol.asyncIterator]()
-      const next = await chunks.next()
+      const frames = async function* () {
+        while (true) {
+          let firstImage = false
+          const pending = []
+          for await (const chunk of output) {
+            if (waitForImage && !firstImage) {
+              const tag = chunk.readInt32BE()
+              if (tag <= 0) {
+                if (tag < 0 && pending.length < 32) pending.push(chunk)
+                continue
+              }
+              firstImage = true
+            }
+            clearTimeout(starting)
+            if (lockScreenActive && !session.secureFrame && chunk.length >= 4 && chunk.readInt32BE(0) > 0 &&
+                !session.viewOnly && active === session && (!session.resume || hasViewer(session))) {
+              session.secureFrame = true
+              onSecureViewer({ id: session.id, deviceId: session.deviceId })
+            }
+            yield* pending.splice(0)
+            yield chunk
+          }
+          clearSecureViewer()
+          const [code] = await exited
+          if (code === 6) {
+            endReason = 'local-stopped'
+            recordSessionEnd(session, endReason)
+            return
+          }
+          if ((!helper.handoff && !helper.locked) || active !== session || !hasViewer(session)) return
+          clearTimeout(starting)
+          helperStatus.close()
+          if (lockScreenActive) logLockScreen('stop')
+          lockScreenActive = false
+          if (signIn && session.viewOnly) return
+          let next
+          watchLock = helper.handoff && canUseSessionHost && !session.viewOnly
+          let nextFullDesktop = false
+          if ((helper.locked || signIn) && !session.viewOnly) {
+            switching = new AbortController()
+            session.cancelLockHandoff = () => switching?.abort()
+            const signal = switching.signal
+            let result = await openLockScreen(session.monitor, session.quality, session.externalStopBar, signal, signIn)
+            if (signIn && result.refusal === 'pipe-unavailable' && !signal.aborted) {
+              await delay(250, undefined, { signal }).catch(() => {})
+              if (!signal.aborted) result = await openLockScreen(session.monitor, session.quality, session.externalStopBar, signal, true)
+            }
+            switching = null
+            session.cancelLockHandoff = null
+            next = result.helper
+            if (result.ordinaryDesktop) watchLock = 'after-unlock'
+            if (active !== session || !hasViewer(session)) {
+              next?.kill()
+              return
+            }
+            if (session.viewOnly) {
+              next?.kill()
+              next = null
+            }
+            nextFullDesktop = result.fullDesktop === true
+            if (signIn && !nextFullDesktop) {
+              next?.kill()
+              endReason = 'sign-in-handoff-failed'
+              console.warn('Desktop stream ended: ' + endReason)
+              return
+            }
+            signIn = false
+          }
+          lockScreenActive = Boolean(next) && !nextFullDesktop
+          if (lockScreenActive) logLockScreen('start')
+          session.fullDesktop = nextFullDesktop
+          attachHelper(next ?? spawnHelper(session.monitor, session.quality, session.externalStopBar, watchLock), watchLock)
+          if (session.fps) helper.stdin.write(JSON.stringify({ control: 'quality', quality: session.quality, fps: session.fps }) + '\n')
+          if (session.lockOnEnd) helper.stdin.write('{"control":"lock-on-end","enabled":true}\n')
+        }
+      }
+      const chunks = frames()
+      let next = await chunks.next()
+      let initialCursor
+      if (requireSecure) {
+        while (!next.done && lockScreenActive && !session.secureFrame) {
+          if (next.value.readInt32BE(0) === -1) initialCursor = next.value
+          next = await chunks.next()
+        }
+        if (!session.secureFrame) {
+          await chunks.return()
+          throw failure(410, 'طلب صلاحية المسؤول خلص أو الشاشة المحمية مش متاحة.')
+        }
+      }
       clearTimeout(starting)
-      if (next.done) throw failure(409, 'ويندوز محتاج يفتح سطح المكتب قبل البث.')
+      if (next.done) {
+        endReason = startupTimedOut ? 'first-frame-timeout' : 'helper-exited-before-first-frame'
+        console.warn('Desktop stream did not start: ' + endReason)
+        throw failure(503, SCREEN_START_FAILED)
+      }
       if (resumable) {
         if (response.destroyed || active !== session) return
         session.resume = new DesktopResume({
           device: liveDevice,
           pause: () => {
+            clearSecureViewer()
             stopAudioForSession(session)
+            if (lockScreenActive || switching) {
+              terminateSession(session, 'protected-desktop-disconnected')
+              return
+            }
             if (helper.stdin.writable) helper.stdin.write('{"control":"release-input"}\n{"control":"privacy","enabled":false}\n')
             audit?.emit('session-updated', sessionSummary(session))
           },
@@ -762,21 +957,20 @@ export function makeDesktop({
       })
       audit?.emit('session-started', sessionSummary(session))
       const packets = (async function* () {
+        if (initialCursor) yield initialCursor
         yield next.value
-        try {
-          for (let packet = await chunks.next(); !packet.done; packet = await chunks.next()) yield packet.value
-          const [code] = await exited
-          if (code === 6) {
-            endReason = 'local-stopped'
-            recordSessionEnd(session, endReason)
-          }
-        } finally {
-          await chunks.return?.()
-        }
+        for await (const chunk of chunks) yield chunk
       })()
       if (session.resume) {
         for await (const packet of packets) session.resume.write(packet)
       } else await pipeline(packets, response)
+    } catch (error) {
+      if (!response.headersSent && !response.destroyed && !error.status) {
+        endReason = startupTimedOut ? 'first-frame-timeout' : 'invalid-helper-output'
+        console.warn('Desktop stream did not start: ' + endReason)
+        throw failure(503, SCREEN_START_FAILED)
+      }
+      throw error
     } finally {
       clearTimeout(starting)
       clearInterval(revoked)
@@ -786,6 +980,7 @@ export function makeDesktop({
       const wasEnded = session.ended
       session.ended = true
       close()
+      if (lockScreenActive) logLockScreen('stop')
       recordSessionEnd(session, wasEnded ? 'terminated' : endReason)
       if (!wasEnded) {
         audit?.log('session', 'info', `انتهت جلسة التحكم في الشاشة (${liveDevice.deviceName})`, {
@@ -837,7 +1032,11 @@ export function makeDesktop({
       throw failure(403, 'الجلسة في وضع العرض فقط.')
     }
     if (active.resume && !signed) throw failure(403, 'Device signature required.')
-    if (!active.process.stdin.writable) return { ok: true }
+    if (active.process.closed && (!signed || device.trusted !== true)) {
+      throw failure(403, 'توقيع جهاز موثوق مطلوب للتحكم في الشاشة المحمية.')
+    }
+    // A pipe helper takes input on the lock screen (secureFrame) or as the full-desktop control helper.
+    if (!active.process.stdin.writable || (active.process.closed && !active.secureFrame && !active.fullDesktop)) return { ok: true }
     const events = cleanEvents(message.events)
     if (Date.now() - active.since > 1000) { active.since = Date.now(); active.count = 0 }
     active.count += events.length
@@ -845,6 +1044,7 @@ export function makeDesktop({
     const packet = JSON.stringify(events)
     if (packet.length > 14000) throw failure(400, 'دفعة التحكم كبيرة.')
     active.process.stdin.write(packet + '\n')
+    if (active.secureFrame) onSecureInput(active.id)
     return { ok: true }
   }
 
@@ -876,6 +1076,7 @@ export function makeDesktop({
       if (active.ownerViewOnly && message.enabled !== true) throw failure(403, 'المالك فعّل وضع العرض فقط.')
       const changed = active.viewOnly !== (message.enabled === true)
       active.viewOnly = message.enabled === true
+      if (active.viewOnly) dropLockScreen(active)
       if (changed) active.resume?.invalidate()
       const summary = sessionSummary(active)
       audit?.emit('session-updated', summary)
@@ -932,6 +1133,13 @@ export function makeDesktop({
       return { ok: true }
     }
 
+    if (op === 'sas') {
+      if (live.trusted !== true) throw failure(403, 'Ctrl+Alt+Del متاح للأجهزة الموثوقة بس.')
+      if (active.viewOnly) throw failure(403, 'الجلسة في وضع العرض فقط.')
+      sendHelper({ control: 'sas' })
+      return { ok: true }
+    }
+
     if (op === 'chat') {
       const text = typeof message.text === 'string' ? message.text.trim() : ''
       if (!text || text.length > 500) throw failure(400, 'نص الرسالة غير صالح.')
@@ -965,6 +1173,7 @@ export function makeDesktop({
 
   return {
     available,
+    hasWork: () => Boolean(active || startingSession || approvals.size),
     authorize,
     pair,
     screens,

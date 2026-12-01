@@ -8,6 +8,7 @@ import { pipeline } from 'node:stream/promises'
 import { makeFiles, type, failure, chunkSize, textLimit } from './files.mjs'
 import { credentialsFile, makeDrive } from './drive.mjs'
 import { makeDesktop, watchWindowsSignInPower } from './desktop/desktop.mjs'
+import { makeUacAlerts, watchUacAlerts } from './desktop/uac-alerts.mjs'
 import { makeMedia } from './media.mjs'
 import { makeAudit } from './audit.mjs'
 import { makeAuth } from './auth.mjs'
@@ -15,6 +16,7 @@ import { protectLocalState, readLocalConfig } from './config.mjs'
 import { startAdminChannel } from './admin.mjs'
 import { makeTailnetLock } from './tailnet-lock.mjs'
 import { isPhoneRelayPath, makePhoneRelay } from './phone-relay.mjs'
+import { startScheduledServer } from './desktop/boot-server.mjs'
 
 const directory = path.dirname(fileURLToPath(import.meta.url))
 const deliverables = new Map([
@@ -150,7 +152,9 @@ async function streamFile(request, response, files, root, relative, download, { 
   }
 }
 
-export async function serve(config, { configPath = null, tailnetCommand, production = false } = {}) {
+export async function serve(config, {
+  configPath = null, uacSnapshot, uacAnswer, tailnetCommand, production = false, beforeLogon = false, useWindowsDesktop = true,
+} = {}) {
   const startedAt = Date.now()
   const audit = makeAudit()
   const tailnetLock = makeTailnetLock({ audit, run: tailnetCommand,
@@ -182,11 +186,16 @@ export async function serve(config, { configPath = null, tailnetCommand, product
     onDeviceInvalidated: (deviceId, reason) => {
       desktop?.terminateByDevice(deviceId, reason)
       phoneRelay?.invalidate(deviceId, reason)
+      uacAlerts.invalidate(deviceId)
     },
   })
   const identity = await auth.ensureServerIdentity()
   phoneRelay = makePhoneRelay({ audit, serverFingerprint: identity.fingerprint })
 
+  const uacAlerts = makeUacAlerts({
+    auth, audit, isViewOnly: (id) => desktop.isDeviceViewOnly(id),
+    submitAnswer: uacAnswer, readSnapshot: uacSnapshot,
+  })
   desktop = makeDesktop({
     binary: config.desktop?.binary,
     args: config.desktop?.args,
@@ -195,7 +204,10 @@ export async function serve(config, { configPath = null, tailnetCommand, product
     audit,
     approvalTimeoutMs: config.desktop?.approvalTimeoutMs ?? 30_000,
     hasExternalStopBar: () => Boolean(admin?.hasExternalStopBar()),
-    testMode: Boolean(config.demo && config.desktop?.test),
+    testMode: !useWindowsDesktop || Boolean(config.demo && config.desktop?.test),
+    onSecureViewer: uacAlerts.setViewer,
+    onSecureInput: uacAlerts.control,
+    onViewOnly: uacAlerts.invalidate,
   })
   await desktop.getSessionHistory()
 
@@ -207,6 +219,16 @@ export async function serve(config, { configPath = null, tailnetCommand, product
   if (config.tailscale && (!/^[a-z0-9.-]+\.ts\.net$/.test(hostname ?? '') || !login)) throw new Error('Invalid Tailscale configuration')
 
   const app = http.createServer(async (request, response) => {
+    if (request.method === 'GET' && request.url?.split('?', 1)[0] === '/api/desktop/stream') {
+      const attempt = randomUUID()
+      console.log(new Date().toISOString() + ' Desktop stream requested: ' + attempt)
+      response.once('close', () => {
+        if (!response.headersSent || response.statusCode !== 200) {
+          const result = response.headersSent ? 'HTTP ' + response.statusCode : 'client disconnected before response'
+          console.warn(new Date().toISOString() + ' Desktop stream failed: ' + attempt + ' (' + result + ')')
+        }
+      })
+    }
     const host = request.headers.host?.toLowerCase()
     const local = [`127.0.0.1:${clientPort}`, `localhost:${clientPort}`].includes(host)
     const privateNetwork = !!hostname && (host === remoteHost || (publicPort === 443 && host === hostname + ':443'))
@@ -313,8 +335,8 @@ export async function serve(config, { configPath = null, tailnetCommand, product
       const authCtx = await auth.authenticateRequest(request, url, {
         allowLegacy,
         requireDesktopKeyIfLegacy: isDesktopRoute,
-        requireSignature: production || isPhoneRoute || isTailnetRoute || url.pathname === '/api/thumb' ||
-          ['/api/desktop/resume', '/api/desktop/end'].includes(url.pathname) ||
+        requireSignature: production || isPhoneRoute || isTailnetRoute || url.pathname === '/api/thumb' || url.pathname === '/api/desktop/uac-alerts' ||
+          url.pathname.startsWith('/api/desktop/uac-alerts/') || ['/api/desktop/resume', '/api/desktop/end'].includes(url.pathname) ||
           (url.pathname === '/api/desktop/ping' && url.searchParams.has('lease')),
       })
       const trusted = authCtx.device?.trusted === true
@@ -410,6 +432,23 @@ export async function serve(config, { configPath = null, tailnetCommand, product
       }
 
       if (isDesktopRoute) {
+        if (request.method === 'GET' && url.pathname === '/api/desktop/uac-alerts') {
+          const alerts = await uacAlerts.read(authCtx.device, url.searchParams.get('after'), response)
+          if (alerts && !response.destroyed) json(response, alerts, 200, extraHeaders)
+          return
+        }
+        if (request.method === 'GET' && url.pathname === '/api/desktop/uac-alerts/image') {
+          const jpeg = await uacAlerts.image(authCtx.device, url.searchParams.get('id'))
+          response.writeHead(200, {
+            'Content-Type': 'image/jpeg', 'Content-Length': jpeg.length,
+            'Cache-Control': 'private, no-store', ...extraHeaders,
+          })
+          response.end(jpeg)
+          return
+        }
+        if (request.method === 'POST' && url.pathname === '/api/desktop/uac-alerts/answer') {
+          return json(response, await uacAlerts.answer(authCtx.device, () => readJson(request, 1024)), 200, extraHeaders)
+        }
         if (request.method === 'GET' && url.pathname === '/api/desktop/ping') {
           const lease = url.searchParams.get('lease')
           if (lease !== null) desktop.pingStream(authCtx.device, url.searchParams.get('session'), lease)
@@ -430,10 +469,19 @@ export async function serve(config, { configPath = null, tailnetCommand, product
           return json(response, config.desktop.windows, 200, extraHeaders)
         }
         if (request.method === 'GET' && url.pathname === '/api/desktop/screens') {
+          if (beforeLogon && authCtx.nextNonce && trusted && await desktop.available()) {
+            // The background server does not share the console's monitor list.
+            return json(response, [{ id: -1, width: 0, height: 0, x: 0, y: 0, primary: true }], 200, extraHeaders)
+          }
           return json(response, await desktop.screens(), 200, extraHeaders)
         }
         if (request.method === 'GET' && url.pathname === '/api/desktop/stream') {
-          if (url.searchParams.has('uac')) throw failure(410, 'Protected desktop control is unavailable.')
+          if (app.handingOff) throw failure(503, 'ويندوز بيجهّز سطح المكتب. جرّب تاني. / Windows is preparing the desktop. Try again.')
+          const uac = url.searchParams.get('uac')
+          const signed = Boolean(authCtx.nextNonce)
+          if (uac !== null && (!signed || url.searchParams.get('viewOnly') === '1' || !uacAlerts.mayOpen(authCtx.device, uac))) {
+            throw failure(410, 'طلب صلاحية المسؤول خلص أو الشاشة المحمية مش متاحة.')
+          }
           await desktop.stream(
             response,
             authCtx.device,
@@ -445,7 +493,8 @@ export async function serve(config, { configPath = null, tailnetCommand, product
               nextNonce: authCtx.nextNonce ?? '',
               protoV2: url.searchParams.get('v') === '2',
               clipboard: url.searchParams.get('clipboard') !== '0',
-              signed: Boolean(authCtx.nextNonce),
+              signed,
+              requireSecure: uac !== null,
               resumable: url.searchParams.get('resume') === '1',
             },
           )
@@ -635,16 +684,23 @@ export async function serve(config, { configPath = null, tailnetCommand, product
   }
 
   const closeServer = app.close.bind(app)
+  app.hasDesktopWork = desktop.hasWork
   app.close = (callback) => {
     phoneRelay.close()
     return closeServer(callback)
   }
 
   app.once('close', tailnetLock.watch())
-  if (process.platform === 'win32' && !config.demo) {
+  if (useWindowsDesktop && process.platform === 'win32' && !config.demo) {
     const stopWindowsSignInPower = watchWindowsSignInPower({ ...config.desktop, audit })
     if (stopWindowsSignInPower) app.once('close', stopWindowsSignInPower)
   }
+  if (uacSnapshot || (useWindowsDesktop && process.platform === 'win32' && !config.demo && config.desktop?.binary)) {
+    const watching = new AbortController()
+    void watchUacAlerts(uacAlerts, watching.signal, uacSnapshot)
+    app.once('close', () => watching.abort())
+  }
+
   audit.log('system', 'info', `بدأ تشغيل الخادم المحلي على 127.0.0.1:${config.port}.`, {
     requireDeviceKey: authPolicy.requireDeviceKey,
     allowLegacyClients: authPolicy.allowLegacyClients,
@@ -653,12 +709,20 @@ export async function serve(config, { configPath = null, tailnetCommand, product
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const filename = path.resolve(process.argv[2] ?? path.join(directory, 'config.local.json'))
+  const beforeLogon = process.argv[2] === '--before-logon'
+  const filename = path.resolve(process.argv[beforeLogon ? 3 : 2] ?? path.join(directory, 'config.local.json'))
   const config = await readLocalConfig(filename)
   await protectLocalState(filename, config)
   const drivePath = config.driveCredentials ?? credentialsFile()
   config.excluded = [...(config.excluded ?? []), directory, ...(drivePath ? [path.dirname(drivePath)] : [])]
   if (config.device === 'hostname') config.device = os.hostname()
-  await serve(config, { configPath: filename, production: true })
-  console.log('Private Server listening on port ' + config.port)
+  await startScheduledServer({
+    runtime: config.runtime,
+    beforeLogon,
+    async start() {
+      const app = await serve(config, { configPath: filename, beforeLogon, production: true })
+      console.log('Private Server listening on port ' + config.port + (beforeLogon ? ' (before logon)' : ''))
+      return app
+    },
+  })
 }

@@ -19,12 +19,8 @@ import android.widget.Toast;
 public final class PhoneHostSettingsActivity extends LocalizedActivity {
     private static final int CAPTURE = 80;
     private static final int NOTIFICATIONS = 81;
-    static final String AUTO_VIEWER = "auto-viewer";
-    private Button trustApprove;
     private Button battery;
-    private Button forgetTrusted;
     private TextView controlStatus;
-    private boolean auto;
     private final Runnable observer = this::refresh;
     private String address;
     private String consenting;
@@ -41,7 +37,6 @@ public final class PhoneHostSettingsActivity extends LocalizedActivity {
         address = getIntent().getStringExtra(PhoneRelayClient.ADDRESS);
         if (saved != null) {
             consenting = saved.getString("consenting");
-            auto = saved.getBoolean("auto");
         }
 
         ScrollView scroll = new ScrollView(this);
@@ -62,12 +57,6 @@ public final class PhoneHostSettingsActivity extends LocalizedActivity {
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         enable = button(content, R.string.phone_host_enable, true, this::askEnable);
         approve = button(content, R.string.phone_host_approve, true, this::approve);
-        trustApprove = button(content, R.string.phone_host_approve_trust, true, () -> {
-            PhoneHostService host = PhoneHostService.active();
-            if (host == null) return;
-            PhoneHostTrust.trust(this, host.viewerDevice());
-            approve();
-        });
         refuse = button(content, R.string.phone_host_refuse, false, () -> {
             PhoneHostService host = PhoneHostService.active();
             if (host != null) host.refuse(host.pendingId());
@@ -89,36 +78,8 @@ public final class PhoneHostSettingsActivity extends LocalizedActivity {
                 startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)))
             .show());
         battery = button(content, R.string.phone_control_battery, false, this::askBattery);
-        forgetTrusted = button(content, R.string.phone_control_forget, false, () -> {
-            PhoneHostTrust.clearTrusted(this);
-            refresh();
-        });
         setContentView(scroll);
         refresh();
-        autoConsent(getIntent());
-    }
-
-    @Override protected void onNewIntent(Intent intent) {
-        super.onNewIntent(intent);
-        autoConsent(intent);
-    }
-
-    /** Started by PhoneHostService for a trusted viewer: open the recording consent right away. */
-    private void autoConsent(Intent intent) {
-        String viewer = intent == null ? null : intent.getStringExtra(AUTO_VIEWER);
-        if (viewer == null) return;
-        intent.removeExtra(AUTO_VIEWER);
-        PhoneHostService host = PhoneHostService.active();
-        if (host == null || !viewer.equals(host.pendingId())) return;
-        auto = true;
-        consenting = viewer;
-        try {
-            startActivityForResult(captureIntent(), CAPTURE);
-        } catch (RuntimeException error) {
-            consenting = null;
-            auto = false;
-            host.autoFallback(viewer);
-        }
     }
 
     private Intent captureIntent() {
@@ -155,7 +116,6 @@ public final class PhoneHostSettingsActivity extends LocalizedActivity {
     @Override protected void onSaveInstanceState(Bundle saved) {
         super.onSaveInstanceState(saved);
         saved.putString("consenting", consenting);
-        saved.putBoolean("auto", auto);
     }
 
     private void refresh() {
@@ -166,12 +126,9 @@ public final class PhoneHostSettingsActivity extends LocalizedActivity {
         enable.setVisibility(available ? View.GONE : View.VISIBLE);
         enable.setEnabled(eligible);
         approve.setVisibility(request ? View.VISIBLE : View.GONE);
-        trustApprove.setVisibility(request && PhoneHostService.control() ? View.VISIBLE : View.GONE);
-        trustApprove.setEnabled(request && !host.deciding());
         controlStatus.setText(PhoneControlService.enabled(this) ? R.string.phone_control_on : R.string.phone_control_off);
         android.os.PowerManager power = getSystemService(android.os.PowerManager.class);
         battery.setVisibility(power.isIgnoringBatteryOptimizations(getPackageName()) ? View.GONE : View.VISIBLE);
-        forgetTrusted.setVisibility(PhoneHostTrust.trustedCount(this) > 0 ? View.VISIBLE : View.GONE);
         refuse.setVisibility(request ? View.VISIBLE : View.GONE);
         approve.setEnabled(request && !host.deciding());
         refuse.setEnabled(request && !host.deciding());
@@ -227,7 +184,6 @@ public final class PhoneHostSettingsActivity extends LocalizedActivity {
         if (!host.beginConsent(viewer)) return;
         consenting = viewer;
         try {
-            auto = false;
             startActivityForResult(captureIntent(), CAPTURE);
         } catch (RuntimeException error) {
             host.refuse(viewer);
@@ -239,15 +195,11 @@ public final class PhoneHostSettingsActivity extends LocalizedActivity {
         super.onActivityResult(request, result, data);
         if (request != CAPTURE) return;
         String viewer = consenting;
-        boolean automatic = auto;
         consenting = null;
-        auto = false;
         PhoneHostService host = PhoneHostService.active();
         if (host == null || viewer == null) return;
         if (result == RESULT_OK && data != null) host.share(viewer, result, data);
-        else if (automatic) host.autoFallback(viewer);
         else host.refuse(viewer);
-        if (automatic) moveTaskToBack(true);
     }
 
     private TextView paragraph(LinearLayout parent, int size, int color) {
