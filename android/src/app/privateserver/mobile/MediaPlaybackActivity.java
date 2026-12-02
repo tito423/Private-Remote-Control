@@ -1,6 +1,7 @@
 package app.privateserver.mobile;
 
 import android.app.AlertDialog;
+import android.app.PendingIntent;
 import android.app.PictureInPictureParams;
 import android.content.ComponentName;
 import android.content.Context;
@@ -17,6 +18,7 @@ import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -137,6 +139,10 @@ public final class MediaPlaybackActivity extends LocalizedActivity implements Pl
     private String url, bookmark;
     private boolean video, fullscreen, fullPortrait, scrubbing, resumePlaying = true;
     private boolean controlsLocked, backgroundAudio, inPip, transcodeReady, transcoding;
+    private boolean stopped, pipClosed;
+    private long leftPipAt; // when PiP ended while still visible (some phones send the close in that order)
+    private boolean closePending;
+    private final Runnable closePip = () -> { closePending = false; if (stopped && !inPip) closeFromPip(); };
     private long resumePosition, transcodeOffsetMs, knownDurationMs = C.TIME_UNSET;
     private long repeatA = C.TIME_UNSET, repeatB = C.TIME_UNSET;
     private long sleepDeadlineMs;
@@ -172,6 +178,7 @@ public final class MediaPlaybackActivity extends LocalizedActivity implements Pl
             service = ((MediaPlaybackService.LocalBinder) binder).service();
             player = service.getPlayer();
             service.setBackgroundAllowed(!video || backgroundAudio);
+            updateSessionActivity();
             attachPlayer();
         }
         @Override public void onServiceDisconnected(ComponentName name) {
@@ -221,12 +228,34 @@ public final class MediaPlaybackActivity extends LocalizedActivity implements Pl
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (isSameItem(intent)) return; // e.g. the media notification: keep playing where it is
         if (intent.hasExtra("item") && loadIntentItem(intent)) {
             if (titleText != null) titleText.setText(BidiFormatter.getInstance(getResources().getConfiguration().getLocales().get(0)).unicodeWrap(item.optString("name")));
             updateMediaModeViews();
             fetchMediaContext();
             if (player != null) prepareCurrentSource(resumePosition, false);
+            updateSessionActivity();
         }
+    }
+
+    private boolean isSameItem(Intent intent) {
+        if (item == null || remote == null) return false;
+        try {
+            String raw = intent.getStringExtra("item");
+            if (raw == null || !remote.base.equals(intent.getStringExtra("server"))) return false;
+            return MediaQueue.key(item).equals(MediaQueue.key(new JSONObject(raw)));
+        } catch (Exception invalid) {
+            return false;
+        }
+    }
+
+    /** The notification and the lock screen controls reopen this file, even after the app was closed. */
+    private void updateSessionActivity() {
+        if (service == null || remote == null || item == null) return;
+        Intent open = intent(this, remote, item)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        service.setSessionActivity(PendingIntent.getActivity(this, 401, open,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
     }
 
     /** Next/previous file of the same kind from the folder the player was opened from. */
@@ -243,6 +272,7 @@ public final class MediaPlaybackActivity extends LocalizedActivity implements Pl
         updateMediaModeViews();
         fetchMediaContext();
         if (player != null) prepareCurrentSource(resumePosition, false);
+        updateSessionActivity();
         showHud(getString(R.string.queue_position, next + 1, queue.size()));
     }
 
@@ -410,6 +440,13 @@ public final class MediaPlaybackActivity extends LocalizedActivity implements Pl
     }
 
     @Override protected void onStop() {
+        stopped = true;
+        if (leftPipAt != 0 && SystemClock.uptimeMillis() - leftPipAt < 1500) {
+            leftPipAt = 0;
+            closeFromPip();
+            super.onStop();
+            return;
+        }
         ui.removeCallbacks(tick);
         ui.removeCallbacks(hideControls);
         if (player != null) {
@@ -426,10 +463,15 @@ public final class MediaPlaybackActivity extends LocalizedActivity implements Pl
 
     @Override protected void onStart() {
         super.onStart();
+        stopped = false;
+        closePending = false;
+        ui.removeCallbacks(closePip); // PiP was expanded (e.g. from the lock screen), not closed
         if (player != null) attachPlayer();
     }
 
     @Override protected void onDestroy() {
+        // Some phones destroy a closed PiP window directly; a recreation or memory reclaim is not a close.
+        if ((inPip || closePending) && !pipClosed && isFinishing() && !isChangingConfigurations()) stopPlayback();
         ui.removeCallbacksAndMessages(null);
         workers.shutdownNow();
         if (bound) {
@@ -459,20 +501,75 @@ public final class MediaPlaybackActivity extends LocalizedActivity implements Pl
             PictureInPictureParams params = new PictureInPictureParams.Builder()
                 .setAspectRatio(aspect)
                 .build();
-            enterPictureInPictureMode(params);
+            layoutForPip();
+            if (!enterPictureInPictureMode(params)) restoreFromPip();
         } catch (Exception e) {
+            restoreFromPip();
             toast(getString(R.string.cannot_open_pip));
         }
+    }
+
+    /**
+     * The small window is shorter than the 62dp title bar plus the 148dp controls that frame the
+     * video in portrait, so those margins left the video zero pixels tall: a black PiP window.
+     * In PiP the video gets the whole window and every control is hidden.
+     */
+    private void layoutForPip() {
+        if (stage == null) return;
+        FrameLayout.LayoutParams bounds = (FrameLayout.LayoutParams) stage.getLayoutParams();
+        bounds.topMargin = 0;
+        bounds.bottomMargin = 0;
+        bounds.setMarginEnd(0);
+        stage.setLayoutParams(bounds);
+        ui.removeCallbacks(hideControls);
+        for (View chrome : new View[]{titleBar, transport, badgeBar, unlockPill, seekBubble, gestureHud}) {
+            if (chrome != null) chrome.setVisibility(View.GONE);
+        }
+    }
+
+    private void restoreFromPip() {
+        if (titleBar != null) titleBar.setVisibility(View.VISIBLE);
+        if (transport != null) transport.setVisibility(View.VISIBLE);
+        if (badgeBar != null) badgeBar.setVisibility(View.VISIBLE);
+        if (stage != null) applyLayout();
     }
 
     @Override public void onPictureInPictureModeChanged(boolean isInPip, Configuration newConfig) {
         super.onPictureInPictureModeChanged(isInPip, newConfig);
         inPip = isInPip;
-        if (titleBar != null) titleBar.setVisibility(isInPip ? View.GONE : View.VISIBLE);
-        if (transport != null) transport.setVisibility(isInPip ? View.GONE : View.VISIBLE);
-        if (badgeBar != null) badgeBar.setVisibility(isInPip ? View.GONE : View.VISIBLE);
-        if (unlockPill != null) unlockPill.setVisibility(View.GONE);
-        if (!isInPip) applyLayout();
+        if (isInPip) {
+            layoutForPip();
+            return;
+        }
+        if (stopped) {
+            // Leaving PiP while not visible usually means the window was closed (its X, or dragged
+            // away). But after the screen was off, a tap on the notification also leaves PiP before
+            // onStart: wait for the lifecycle to settle, and onStart cancels the close.
+            closePending = true;
+            ui.postDelayed(closePip, 700);
+            return;
+        }
+        leftPipAt = SystemClock.uptimeMillis();
+        restoreFromPip();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        leftPipAt = 0; // PiP was expanded back to full screen
+    }
+
+    /** The PiP window was closed: stop the video instead of leaving its sound playing unseen. */
+    private void closeFromPip() {
+        if (pipClosed) return;
+        stopPlayback();
+        finishAndRemoveTask();
+    }
+
+    private void stopPlayback() {
+        pipClosed = true;
+        if (player != null) rememberPosition();
+        if (service != null) service.shutdown();
+        else if (player != null) player.pause();
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
@@ -606,6 +703,7 @@ public final class MediaPlaybackActivity extends LocalizedActivity implements Pl
             titleBar.addView(iconBtn("pip", getString(R.string.picture_in_picture), this::enterPip), marginEnd(d(42), d(42), d(4)));
             titleBar.addView(iconBtn("rotate", getString(R.string.rotate_screen), this::cycleOrientation), marginEnd(d(42), d(42), d(4)));
         }
+        titleBar.addView(iconBtn("share", getString(R.string.share), () -> SharedPreview.share(this, remote, item)), marginEnd(d(42), d(42), d(4)));
         titleBar.addView(iconBtn("lock", getString(R.string.lock_controls), () -> setControlsLocked(true)), marginEnd(d(42), d(42), d(4)));
         titleBar.addView(iconBtn("settings", getString(R.string.settings), this::settings), new LinearLayout.LayoutParams(d(42), d(42)));
         root.addView(titleBar, new FrameLayout.LayoutParams(-1, d(62), Gravity.TOP));
@@ -1058,6 +1156,7 @@ public final class MediaPlaybackActivity extends LocalizedActivity implements Pl
             updatePlaylistUi();
             externalSubtitles.clear();
             prepareCurrentSource(resumePosition, false);
+            updateSessionActivity();
             fetchMediaContext();
         }
     }

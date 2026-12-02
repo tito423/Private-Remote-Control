@@ -287,6 +287,13 @@ final class Design {
                 canvas.drawArc(8,4,16,12,180,150,false,paint);
                 canvas.drawLine(8,8,8,11,paint);
                 break;
+            case "share":
+                canvas.drawCircle(17.5f,5.5f,2.6f,paint);
+                canvas.drawCircle(6.5f,12,2.6f,paint);
+                canvas.drawCircle(17.5f,18.5f,2.6f,paint);
+                canvas.drawLine(8.8f,10.7f,15.2f,6.8f,paint);
+                canvas.drawLine(8.8f,13.3f,15.2f,17.2f,paint);
+                break;
             case "pip":
                 canvas.drawRoundRect(3,4,21,20,2,2,paint);
                 paint.setStyle(Paint.Style.FILL);

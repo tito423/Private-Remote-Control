@@ -15,6 +15,7 @@ import androidx.annotation.Nullable;
 import androidx.annotation.OptIn;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
+import androidx.media3.common.Player;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
@@ -82,6 +83,26 @@ public final class MediaPlaybackService extends MediaSessionService {
         mediaSession = new MediaSession.Builder(this, player)
             .setSessionActivity(sessionActivity)
             .build();
+        // The player screen talks to the service through a local binder, not a MediaController,
+        // so Media3 never learns about the session on its own. Without this call there is no
+        // media notification (and no foreground service): audio could keep playing after the
+        // app was closed with nothing on screen to stop it.
+        addSession(mediaSession);
+    }
+
+    /** Tapping the notification reopens the player on the file that is playing. */
+    void setSessionActivity(PendingIntent activity) {
+        if (mediaSession != null) mediaSession.setSessionActivity(activity);
+    }
+
+    /** Stop playback for good: the notification goes away and the service ends once unbound. */
+    void shutdown() {
+        if (player != null) {
+            player.pause();
+            player.stop();
+            player.clearMediaItems();
+        }
+        stopSelf();
     }
 
     @Override public void onConfigurationChanged(Configuration config) {
@@ -118,9 +139,12 @@ public final class MediaPlaybackService extends MediaSessionService {
     }
 
     @Override public void onTaskRemoved(@Nullable Intent rootIntent) {
-        if (player == null || !player.getPlayWhenReady() || !backgroundAllowed) {
-            stopSelf();
-        }
+        // Swiping the app away keeps only real background playback: a paused, finished or failed
+        // player (getPlayWhenReady stays true after the end) is stopped with its notification.
+        boolean ongoing = player != null && player.getPlayWhenReady()
+            && player.getPlaybackState() != Player.STATE_ENDED
+            && player.getPlaybackState() != Player.STATE_IDLE;
+        if (!ongoing || !backgroundAllowed) shutdown();
     }
 
     @Override public void onDestroy() {
