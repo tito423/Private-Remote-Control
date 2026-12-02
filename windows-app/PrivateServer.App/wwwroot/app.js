@@ -298,6 +298,7 @@
     themeSelect.value = THEMES.includes(state.theme) ? state.theme : 'dark';
     themeSelect.title = t('themeLabel');
     document.getElementById('langBtn').textContent = t('langToggle');
+    document.getElementById('supportBtn').textContent = t('supportApp');
 
     const srvBtn = document.getElementById('roleServerBtn');
     const cliBtn = document.getElementById('roleClientBtn');
@@ -2144,6 +2145,9 @@
     state.theme = event.target.value;
     rpc('app.savePreferences', { theme: state.theme }).catch(() => {});
     applyThemeAndLang();
+  };
+  document.getElementById('supportBtn').onclick = () => {
+    rpc('app.openSupport').catch(() => toast(t('supportOpenFailed'), true));
   };
   document.getElementById('langBtn').onclick = () => {
     state.lang = state.lang === 'ar' ? 'en' : 'ar';

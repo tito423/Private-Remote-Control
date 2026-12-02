@@ -62,6 +62,7 @@ public sealed partial class HostBridge : IDisposable
             "app.savePreferences" => HandleSavePreferences(payload),
             "app.copyText" => HandleCopyText(payload),
             "app.openPath" => HandleOpenPath(payload),
+            "app.openSupport" => HandleOpenSupport(),
             "app.pickFiles" => HandlePickFiles(),
             "app.pickFolder" => HandlePickFolder(),
             "app.startupStatus" => StartupManager.QueryStatus(),
@@ -278,6 +279,14 @@ public sealed partial class HostBridge : IDisposable
         {
             System.Windows.Clipboard.SetText(text);
         });
+        return new { ok = true };
+    }
+
+    private const string SupportUrl = "https://paypal.me/Tito320";
+
+    private static object HandleOpenSupport()
+    {
+        using var browser = Process.Start(new ProcessStartInfo(SupportUrl) { UseShellExecute = true });
         return new { ok = true };
     }
 

@@ -2,6 +2,8 @@
 
 [العربي](README.ar.md)
 
+**Support** — [Support the app](https://paypal.me/Tito320).
+
 Private Remote Control lets you browse selected folders, view or control the Windows desktop over your tailnet, and relay screen sharing between paired Android phones. The Windows app manages pairing, device trust, session approval and shared folders.
 
 Both apps offer dark, light and ten colour themes (Classic paper, Night, Sepia, Madinah green, Charcoal, Midnight blue, Gilded emerald, Old parchment, Soft rose, High contrast): **Settings → Appearance** on Android, the theme list in the Windows app's title bar. The background server shows in Task Manager as **Private Remote Control - server**, with its own icon.

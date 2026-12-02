@@ -7,6 +7,8 @@
     <string name="ab_repeat_enabled">A-B repeat is on</string>
     <string name="ab_repeat_short">A-B</string>
     <string name="about_app">Private Remote Control %1$s · Encrypted Tailscale connection</string>
+    <string name="support_app">Support the app</string>
+    <string name="support_open_failed">Could not open the app support link.</string>
     <string name="acknowledge">OK</string>
     <string name="all">All</string>
     <string name="all_displays">All displays (combined)</string>

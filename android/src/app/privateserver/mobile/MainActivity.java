@@ -25,6 +25,7 @@ import static app.privateserver.mobile.Design.*;
 public final class MainActivity extends LocalizedActivity {
     // Server error text used to decide when to offer pairing.
     private static final String SERVER_NOT_PAIRED = "غير مقترن";
+    private static final String SUPPORT_URL = "https://paypal.me/Tito320";
     private static final int PAGE_LIMIT = 200;
     private static final int REQ_UAC_NOTIFICATIONS = 202;
     private static final int REQ_TAILNET_NOTIFICATIONS = 203;
@@ -1613,9 +1614,21 @@ public final class MainActivity extends LocalizedActivity {
         space(list,10);
         TextView about = text(getString(R.string.about_app, version),13,MUTED,false);
         about.setGravity(Gravity.CENTER); full(list,about,-2);
+        space(list,10);
+        full(list,action(null,getString(R.string.support_app),false,this::openSupport),48);
         ScrollView scroll = new ScrollView(this); scroll.addView(list);
         settingsDialog = dialogBuilder().setTitle(getString(R.string.settings)).setView(scroll).setPositiveButton(getString(R.string.done),null).create();
         dialog(settingsDialog);
+    }
+
+    private void openSupport() {
+        Intent browser = new Intent(Intent.ACTION_VIEW, Uri.parse(SUPPORT_URL));
+        browser.addCategory(Intent.CATEGORY_BROWSABLE);
+        try {
+            startActivity(browser);
+        } catch (ActivityNotFoundException e) {
+            toast(getString(R.string.support_open_failed));
+        }
     }
 
     private void toggleUacAlerts(boolean enabled) {

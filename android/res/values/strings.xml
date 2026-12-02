@@ -7,6 +7,8 @@
     <string name="ab_repeat_enabled">تكرار المقطع A-B شغّال</string>
     <string name="ab_repeat_short">A-B</string>
     <string name="about_app">Private Remote Control %1$s · اتصال تيل سكيل مشفّر</string>
+    <string name="support_app">دعم التطبيق</string>
+    <string name="support_open_failed">تعذّر فتح رابط دعم التطبيق.</string>
     <string name="acknowledge">حسنًا</string>
     <string name="all">الكل</string>
     <string name="all_displays">كل الشاشات معًا (عرض موحّد)</string>

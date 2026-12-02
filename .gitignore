@@ -1,7 +1,10 @@
 runtime/
 dist/
 node_modules/
-graphify-out/
+graphify-out/cache/
+graphify-out/.graphify_*
+graphify-out/.needs_update
+graphify-out/cost.json
 config.local.json
 android/build/
 android/.gradle/
