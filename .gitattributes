@@ -4,3 +4,4 @@
 *.bat text eol=crlf
 *.vbs text eol=crlf
 android/gradlew text eol=lf
+graphify-out/graph.json merge=graphify
