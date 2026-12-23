@@ -6,6 +6,9 @@ import { answerUacPrompt, readUacSnapshot } from './session-host.mjs'
 const isPromptId = (id) => typeof id === 'string' && id.length === 32 && /^[0-9a-f]+$/.test(id)
 const eligiblePhone = (device) => device?.trusted === true && device.platform === 'android' && !device.legacy
 const maxJpeg = 150 * 1024
+// The phone pops an alert up once, and Yes / No need the picture. Announcing a prompt without it
+// leaves the owner looking at an alert with no buttons, so give the picture a moment to arrive.
+const PICTURE_WAIT_MS = 2_500
 
 function readImage(item) {
   if (typeof item?.jpeg !== 'string' || item.jpeg.length > Math.ceil(maxJpeg / 3) * 4 ||
@@ -17,7 +20,8 @@ function readImage(item) {
   return { jpeg, program: label(item.program), publisher: label(item.publisher) }
 }
 
-export function makeUacAlerts({ auth, audit, isViewOnly, submitAnswer = answerUacPrompt, readSnapshot = readUacSnapshot }) {
+export function makeUacAlerts({ auth, audit, isViewOnly, submitAnswer = answerUacPrompt, readSnapshot = readUacSnapshot,
+  pictureWaitMs = PICTURE_WAIT_MS }) {
   const active = new Map()
   const polls = new Map()
   const serverId = randomUUID()
@@ -39,9 +43,16 @@ export function makeUacAlerts({ auth, audit, isViewOnly, submitAnswer = answerUa
     })
   }
 
+  function announce(prompt) {
+    clearTimeout(prompt.pictureTimer)
+    prompt.announced = true
+    changed()
+  }
+
   function stop(id) {
     const prompt = active.get(id)
     if (!prompt) return
+    clearTimeout(prompt.pictureTimer)
     if (prompt.viewer) auditViewer(prompt, 'view-stop', prompt.viewer)
     active.delete(id)
     audit.log('security', 'info', 'اتقفل طلب صلاحية مسؤول على اللاب.', { promptId: id, phase: 'stop' })
@@ -69,7 +80,9 @@ export function makeUacAlerts({ auth, audit, isViewOnly, submitAnswer = answerUa
       if (item.phase === 'stop') {
         stop(item.id)
       } else if (!active.has(item.id)) {
-        const prompt = { id: item.id, recipients: new Set(recipients), controllers: new Set(), viewer: null }
+        const prompt = { id: item.id, recipients: new Set(recipients), controllers: new Set(), viewer: null, announced: false }
+        prompt.pictureTimer = setTimeout(announce, pictureWaitMs, prompt)
+        prompt.pictureTimer.unref()
         active.set(item.id, prompt)
         audit.log('security', 'info', 'ظهر طلب صلاحية مسؤول على اللاب.', { promptId: item.id, phase: 'start' })
         // The service snapshot can arrive after the user already dismissed the prompt.
@@ -93,7 +106,7 @@ export function makeUacAlerts({ auth, audit, isViewOnly, submitAnswer = answerUa
       if (prompt === visible) {
         if (!prompt.image) {
           prompt.image = readImage(snapshot.image)
-          imageChanged ||= Boolean(prompt.image)
+          if (prompt.image) announce(prompt)
         }
       } else if (prompt.image) {
         prompt.image = null
@@ -171,7 +184,7 @@ export function makeUacAlerts({ auth, audit, isViewOnly, submitAnswer = answerUa
     if (!canReceive()) throw failure(403, 'صلاحية استقبال التنبيهات اتلغت.')
     return {
       cursor: serverId + ':' + revision,
-      alerts: online ? [...active.values()].filter((prompt) => prompt.recipients.has(device.id)).map(({ id, image }) => ({
+      alerts: online ? [...active.values()].filter((prompt) => prompt.announced && prompt.recipients.has(device.id)).map(({ id, image }) => ({
         id, program: image?.program ?? null, publisher: image?.publisher ?? null,
         image: image ? '/api/desktop/uac-alerts/image?id=' + id : null,
       })) : [],

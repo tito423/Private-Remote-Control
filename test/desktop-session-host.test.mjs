@@ -376,3 +376,30 @@ test('UAC audit associates a short prompt with the secure viewer and input after
   assert.ok(entries.every(({ category, promptId }) => category === 'security' && promptId === id))
   assert.ok(entries.slice(1, -1).every(({ sessionId, deviceId }) => sessionId === viewer.id && deviceId === viewer.deviceId))
 })
+
+test('A phone alert waits for the picture its Yes / No buttons need, but not forever', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const phone = { id: 'phone', trusted: true, platform: 'android', legacy: false }
+  const alerts = makeUacAlerts({
+    auth: { listDevices: async () => [phone], getDeviceById: async () => phone },
+    audit: { log() {} }, isViewOnly: () => false, pictureWaitMs: 2_500,
+  })
+  const generation = '3'.repeat(32), quick = '4'.repeat(32), slow = '5'.repeat(32)
+  const shown = async () => (await alerts.read(phone, '', { destroyed: false })).alerts.map(({ id, image }) => ({ id, buttons: image !== null }))
+  const picture = (id) => ({ id, jpeg: Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64') })
+
+  const events = [{ id: quick, phase: 'start', seq: 1 }]
+  await alerts.update({ generation, events })
+  assert.deepEqual(await shown(), [], 'an alert without buttons must not pop up first')
+  await alerts.update({ generation, events, image: picture(quick) })
+  assert.deepEqual(await shown(), [{ id: quick, buttons: true }])
+
+  events.push({ id: quick, phase: 'stop', seq: 2 }, { id: slow, phase: 'start', seq: 3 })
+  await alerts.update({ generation, events })
+  t.mock.timers.tick(2_499)
+  assert.deepEqual(await shown(), [])
+  t.mock.timers.tick(1)
+  assert.deepEqual(await shown(), [{ id: slow, buttons: false }], 'a prompt with no picture is still announced')
+  await alerts.update({ generation, events, image: picture(slow) })
+  assert.deepEqual(await shown(), [{ id: slow, buttons: true }])
+})

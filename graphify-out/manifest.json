@@ -367,10 +367,10 @@
     "semantic_hash": "95071e6c3d59fca3d026162f86ea8d2e"
   },
   "desktop/uac-alerts.mjs": {
-    "mtime": 1796144523.6282537,
-    "seen": 1796230943.9362473,
-    "ast_hash": "80175021a6422b1f324d6ad0dd27d289",
-    "semantic_hash": "80175021a6422b1f324d6ad0dd27d289"
+    "mtime": 1798060545.8808272,
+    "seen": 1798060587.2648997,
+    "ast_hash": "674878112159339290e084d86423870e",
+    "semantic_hash": ""
   },
   "desktop/uninstall-session-service.ps1": {
     "mtime": 1796144523.6292558,
@@ -601,10 +601,10 @@
     "semantic_hash": "d519136ff562a8dc47ffc7fc7f2e24c5"
   },
   "test/desktop-session-host.test.mjs": {
-    "mtime": 1796144523.7176988,
-    "seen": 1796230943.966226,
-    "ast_hash": "b19b15f208d3d7786cbaaab382c8b9ba",
-    "semantic_hash": "b19b15f208d3d7786cbaaab382c8b9ba"
+    "mtime": 1798060544.5308988,
+    "seen": 1798060587.2659247,
+    "ast_hash": "69eace8ed37aec50e67dcf0f83714062",
+    "semantic_hash": ""
   },
   "test/desktop-session-host/WindowsDesktopDecision.cs": {
     "mtime": 1798056015.303764,
@@ -625,10 +625,10 @@
     "semantic_hash": "b91831d5133b5cdd3b871e93e07d8179"
   },
   "test/security.test.mjs": {
-    "mtime": 1796155838.5243,
-    "seen": 1796230943.9687388,
-    "ast_hash": "f5f443a5b8905d09e1f5b8cda4c770ec",
-    "semantic_hash": "f5f443a5b8905d09e1f5b8cda4c770ec"
+    "mtime": 1798060544.5322392,
+    "seen": 1798060587.2659247,
+    "ast_hash": "3df32172f3ce5cd0e74ed20038639e5b",
+    "semantic_hash": ""
   },
   "test/server.test.mjs": {
     "mtime": 1796144523.7272766,

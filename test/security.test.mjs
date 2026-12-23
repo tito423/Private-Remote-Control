@@ -245,7 +245,11 @@ test('UAC alerts require a signed trusted phone and never go to devices trusted 
 
   const waiting = phone.request(route + '?after=' + initial.data.cursor)
   events.push({ id: first, phase: 'stop', seq: 2 }, { id: second, phase: 'start', seq: 3 })
-  const delivered = await waiting
+  let delivered = await waiting
+  // The closed prompt wakes the phone first; the new one follows once its picture is overdue.
+  while (delivered.status === 200 && !delivered.data.alerts.length) {
+    delivered = await phone.request(route + '?after=' + delivered.data.cursor)
+  }
   assert.equal(delivered.status, 200)
   assert.deepEqual(delivered.data.alerts, [{ id: second, program: null, publisher: null, image: null }])
   assert.equal((await guest.request()).status, 403)
