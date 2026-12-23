@@ -11,6 +11,9 @@ using System.Web.Script.Serialization;
 internal sealed class UacMonitor : IDisposable
 {
     private const int JournalSize = 128;
+    // The phone offers Yes / No only with a picture of the prompt, so keep trying while the prompt is open.
+    private static readonly TimeSpan FirstRetry = TimeSpan.FromMilliseconds(300);
+    private static readonly TimeSpan SlowestRetry = TimeSpan.FromSeconds(5);
     private static readonly DateTime UnixEpoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
     private static readonly SecurityIdentifier SystemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
 
@@ -97,17 +100,41 @@ internal sealed class UacMonitor : IDisposable
 
     private async Task Capture(uint pid, LivePrompt live)
     {
-        try
+        var image = await CaptureUntilReady(() => capture(pid, live.Event.session, live.Created),
+            () => { lock (gate) return StillOpen(pid, live); }, logWarning, FirstRetry).ConfigureAwait(false);
+        lock (gate)
         {
-            var image = await capture(pid, live.Event.session, live.Created).ConfigureAwait(false);
-            lock (gate)
-            {
-                LivePrompt current;
-                if (!disposed && active.TryGetValue(pid, out current) && current == live && IsOpen(pid, live))
-                    current.Image = image;
-            }
+            if (StillOpen(pid, live)) live.Image = image;
         }
-        catch (Exception) { logWarning("Could not read the UAC prompt snapshot."); }
+    }
+
+    private bool StillOpen(uint pid, LivePrompt live)
+    {
+        LivePrompt current;
+        return !disposed && active.TryGetValue(pid, out current) && current == live && IsOpen(pid, live);
+    }
+
+    internal static async Task<UacPrompt.Snapshot> CaptureUntilReady(Func<Task<UacPrompt.Snapshot>> capture,
+        Func<bool> isOpen, Action<string> logWarning, TimeSpan pause)
+    {
+        for (int attempt = 1; isOpen(); attempt++)
+        {
+            string problem = "the prompt was not readable";
+            try
+            {
+                var image = await capture().ConfigureAwait(false);
+                if (image != null)
+                {
+                    if (attempt > 1) logWarning("UAC prompt snapshot ready on attempt " + attempt + ".");
+                    return image;
+                }
+            }
+            catch (Exception error) { problem = error.GetType().Name; }
+            if (attempt == 1) logWarning("No UAC prompt snapshot yet, retrying: " + problem + ".");
+            await Task.Delay(pause).ConfigureAwait(false);
+            pause = TimeSpan.FromTicks(Math.Min(pause.Ticks * 2, SlowestRetry.Ticks));
+        }
+        return null;
     }
 
     private void OnStopped(object sender, EventArrivedEventArgs args)

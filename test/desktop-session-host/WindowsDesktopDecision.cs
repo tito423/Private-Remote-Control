@@ -1,4 +1,5 @@
 using System;
+using System.Threading.Tasks;
 
 internal static class WindowsDesktopDecision
 {
@@ -33,6 +34,29 @@ internal static class WindowsDesktopDecision
         Answer(secret + " answer " + valid + " yes extra", key, null, null);
         Answer(secret + " answer " + valid + " YES", key, null, null);
         Answer(new String('1', 64) + " answer " + valid + " yes", key, null, null);
+        SlowPromptStillGetsItsPicture();
+        ClosedPromptStopsTheRetries();
+    }
+
+    private static void SlowPromptStillGetsItsPicture()
+    {
+        int tries = 0, warnings = 0;
+        var ready = new UacPrompt.Snapshot();
+        var image = UacMonitor.CaptureUntilReady(() => {
+            tries++;
+            if (tries == 1) throw new InvalidOperationException();
+            return Task.FromResult(tries < 4 ? null : ready);
+        }, () => true, message => warnings++, TimeSpan.FromMilliseconds(1)).Result;
+        if (image != ready || tries != 4 || warnings != 2)
+            throw new InvalidOperationException("A slow UAC prompt lost its picture: tries=" + tries + " warnings=" + warnings);
+    }
+
+    private static void ClosedPromptStopsTheRetries()
+    {
+        int tries = 0;
+        var image = UacMonitor.CaptureUntilReady(() => { tries++; return Task.FromResult<UacPrompt.Snapshot>(null); },
+            () => tries < 3, message => { }, TimeSpan.FromMilliseconds(1)).Result;
+        if (image != null || tries != 3) throw new InvalidOperationException("UAC picture retries outlived the prompt: " + tries);
     }
 
     private static void Answer(string header, byte[] secret, string expectedId, string expectedDecision)

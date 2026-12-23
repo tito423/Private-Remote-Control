@@ -2343,6 +2343,7 @@ public final class DesktopActivity extends LocalizedActivity {
     private final class ScreenView extends View {
         private static final long LONG_PRESS_MS = 470;
         private static final long TOUCH_LONG_PRESS_MS = 450;
+        private static final long QUICK_TAP_MS = 180;
         private static final long FLING_RELEASE_MS = 80;
         private static final float FLING_DECAY_SECONDS = .18f;
         private enum TwoFinger { UNDECIDED, PINCH, PAN, WHEEL }
@@ -2413,7 +2414,10 @@ public final class DesktopActivity extends LocalizedActivity {
         }
 
         void setFrame(Bitmap bitmap) {
-            if (bitmap == null) cancelGesture();
+            if (bitmap == null) {
+                cancelGesture();
+                discardPendingTap(); // The next picture may show something else under the finger.
+            }
             frame = bitmap;
             updateFrameRect();
             invalidate();
@@ -2544,13 +2548,26 @@ public final class DesktopActivity extends LocalizedActivity {
             dragging = false;
         }
 
+        /** Ends the gesture in progress. A tap that already finished still clicks. */
         void cancelGesture() {
             removeCallbacks(longPress);
-            removeCallbacks(singleTap);
             stopTouchFling();
             recycleTouchVelocity();
+            restoreFirstTap();
+            sendPendingTap(true);
             releaseDrag();
-            tracking = multiTouch = tapPending = secondTap = false;
+            tracking = multiTouch = secondTap = false;
+        }
+
+        private void discardPendingTap() {
+            removeCallbacks(singleTap);
+            tapPending = false;
+        }
+
+        /** The second touch turned out not to be a double tap, so the first tap is a click of its own. */
+        private void restoreFirstTap() {
+            if (secondTap && !dragging) tapPending = true;
+            secondTap = false;
         }
 
         private void sendPendingTap(boolean restorePosition) {
@@ -2577,13 +2594,21 @@ public final class DesktopActivity extends LocalizedActivity {
             return dx * dx + dy * dy > slop * slop;
         }
 
+        /** A quick poke rolls further than a careful tap. The touchpad keeps short, fast cursor moves. */
+        private boolean leftTapArea(float x, float y, long time) {
+            boolean quickPoke = pointerMode != PointerMode.MOUSE && !secondTap && time - downAt < QUICK_TAP_MS;
+            return beyondSlop(x, y, firstX, firstY, quickPoke ? 2 * touchSlop : touchSlop);
+        }
+
         private void moveSingle(float x, float y, long time) {
             if (!tracking) return;
             if (pointerMode == PointerMode.TOUCH) {
                 moveTouch(x, y, time);
                 return;
             }
-            if (!moved && beyondSlop(x, y, firstX, firstY, touchSlop)) {
+            // Finger jitter must not shift the cursor off the target before the click.
+            if (!moved && !leftTapArea(x, y, time)) return;
+            if (!moved) {
                 moved = true;
                 removeCallbacks(longPress);
                 if (!longPressed && secondTap) {
@@ -2599,7 +2624,7 @@ public final class DesktopActivity extends LocalizedActivity {
         private void moveTouch(float x, float y, long time) {
             if (longPressed) return;
             float dx = x - (moved ? lastX : firstX), dy = y - (moved ? lastY : firstY);
-            if (!moved && beyondSlop(x, y, firstX, firstY, touchSlop)) {
+            if (!moved && leftTapArea(x, y, time)) {
                 moved = true;
                 removeCallbacks(longPress);
                 if (secondTap) {
@@ -2690,14 +2715,15 @@ public final class DesktopActivity extends LocalizedActivity {
             if (dragging) releaseDrag();
             else if (moved) startTouchFling(time);
             else if (!longPressed && canPoint()) {
+                // Click where the finger landed, not where it rolled to.
                 if (secondTap) {
-                    move(x, y);
+                    move(firstX, firstY);
                     pressButton("left");
                     pressButton("left");
                 } else if (time - downAt >= TOUCH_LONG_PRESS_MS) longPress.run();
                 else {
-                    move(x, y);
-                    deferTap(x, y, time);
+                    move(firstX, firstY);
+                    deferTap(firstX, firstY, time);
                 }
             }
             recycleTouchVelocity();
@@ -2830,6 +2856,8 @@ public final class DesktopActivity extends LocalizedActivity {
                 case MotionEvent.ACTION_POINTER_DOWN:
                     removeCallbacks(longPress);
                     recycleTouchVelocity();
+                    restoreFirstTap();
+                    sendPendingTap(true);
                     releaseDrag();
                     twoFingerTap = !multiTouch && tracking && !moved
                         && (pointerMode == PointerMode.MOUSE || touch && !longPressed) && event.getPointerCount() == 2;

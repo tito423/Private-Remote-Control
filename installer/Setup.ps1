@@ -31,6 +31,8 @@ Copy-PackageDirectory (Join-Path $PSScriptRoot 'windows') $windows
 & (Join-Path $PSScriptRoot 'Install-Node.ps1') -Destination $node
 $setup = Join-Path $app 'scripts\setup.ps1'
 & $setup -Node $node -LocalPort $LocalPort -HttpsPort $HttpsPort -DeferPairing
+# During an update the server runs again before the administrator prompt, so the owner's phone can answer it.
+if (Get-ScheduledTask -TaskName $serverTask -ErrorAction SilentlyContinue) { Start-ScheduledTask -TaskName $serverTask }
 
 $config = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $app 'config.local.json') | ConvertFrom-Json
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()

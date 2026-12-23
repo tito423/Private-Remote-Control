@@ -871,6 +871,9 @@ internal static class DesktopHost
         }
     }
 
+    private const int DesktopSwitchMs = 600, DesktopRetryMs = 20, ButtonHoldMs = 30;
+    private static readonly Stopwatch sincePress = new Stopwatch();
+
     private static void ReadInput(Stream stream)
     {
         Native.SetThreadDpiAwarenessContext(Native.PerMonitorV2);
@@ -899,8 +902,7 @@ internal static class DesktopHost
                         if (Stop.WaitOne(0)) break;
                         if (Native.SecureDesktopMode)
                         {
-                            bool ordinary;
-                            if (!Native.AttachSecureInputDesktop(out ordinary))
+                            if (!AttachInputDesktop())
                             {
                                 SessionService.HelperLog("Secure input thread could not attach: " + Native.LastAttachFailure);
                                 continue;
@@ -924,6 +926,26 @@ internal static class DesktopHost
         }
     }
 
+    // Windows has no usable input desktop for a moment while a UAC prompt opens or closes.
+    // Waiting that moment out keeps the click; giving up at once would lose it silently.
+    private static bool AttachInputDesktop()
+    {
+        var waiting = Stopwatch.StartNew();
+        while (true)
+        {
+            bool ordinary;
+            if (Native.AttachSecureInputDesktop(out ordinary)) return true;
+            if (ordinary || waiting.ElapsedMilliseconds >= DesktopSwitchMs || Stop.WaitOne(DesktopRetryMs)) return false;
+        }
+    }
+
+    // A press and release in the same instant is missed by programs that sample the button state.
+    private static void HoldButton()
+    {
+        long remaining = ButtonHoldMs - sincePress.ElapsedMilliseconds;
+        if (remaining > 0) Thread.Sleep((int)remaining);
+    }
+
     internal static int MapCoordinate(double normalized, int origin, int size)
     {
         return origin + (int)Math.Round(Math.Max(0, Math.Min(1, normalized)) * (size - 1), MidpointRounding.AwayFromZero);
@@ -940,10 +962,10 @@ internal static class DesktopHost
                 int y = MapCoordinate(Convert.ToDouble(item["y"]), currentBounds.Top, currentBounds.Height);
                 if (Native.InputAllowed()) Native.SetCursorPos(x, y);
                 break;
-            case "left-down": left = true; Native.Mouse(0x0002, 0); break;
-            case "left-up": left = false; Native.Mouse(0x0004, 0); TextFocus.Probe(); break;
-            case "right-down": right = true; Native.Mouse(0x0008, 0); break;
-            case "right-up": right = false; Native.Mouse(0x0010, 0); break;
+            case "left-down": left = true; Native.Mouse(0x0002, 0); sincePress.Restart(); break;
+            case "left-up": HoldButton(); left = false; Native.Mouse(0x0004, 0); TextFocus.Probe(); break;
+            case "right-down": right = true; Native.Mouse(0x0008, 0); sincePress.Restart(); break;
+            case "right-up": HoldButton(); right = false; Native.Mouse(0x0010, 0); break;
             case "wheel":
                 int vertical = Convert.ToInt32(item["delta"]);
                 if (vertical != 0) Native.Mouse(0x0800, vertical * 120);

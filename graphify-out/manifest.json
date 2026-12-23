@@ -54,10 +54,10 @@
     "semantic_hash": "67946af3099bfe3e0c83c1ae9853ef5e"
   },
   "android/src/app/privateserver/mobile/DesktopActivity.java": {
-    "mtime": 1796144523.5420835,
-    "seen": 1796230943.8951697,
-    "ast_hash": "0ef537aac298cc3ab516529fb7159765",
-    "semantic_hash": "0ef537aac298cc3ab516529fb7159765"
+    "mtime": 1798055296.3333063,
+    "seen": 1798056746.5314257,
+    "ast_hash": "cb6c1d201b4e2beefe90e6065212db69",
+    "semantic_hash": ""
   },
   "android/src/app/privateserver/mobile/DesktopKeys.java": {
     "mtime": 1796144523.543589,
@@ -247,10 +247,10 @@
     "semantic_hash": "9d62fc2c4b1ce4b12926d4471373fd46"
   },
   "desktop/DesktopHost.cs": {
-    "mtime": 1796153766.1610632,
-    "seen": 1796230943.9195504,
-    "ast_hash": "a4e75a1618a73003ba92dd2d60898c38",
-    "semantic_hash": "a4e75a1618a73003ba92dd2d60898c38"
+    "mtime": 1798055271.5995488,
+    "seen": 1798056746.5324373,
+    "ast_hash": "0e95f6976dd223d5f85b0acfb278df91",
+    "semantic_hash": ""
   },
   "desktop/DesktopPower.cs": {
     "mtime": 1796144523.5970476,
@@ -271,10 +271,10 @@
     "semantic_hash": "5c3da0efb1a5613e673973828bd1db88"
   },
   "desktop/UacMonitor.cs": {
-    "mtime": 1796144523.6026998,
-    "seen": 1796230943.9234009,
-    "ast_hash": "3996d790eac8194b702c3d924eb68147",
-    "semantic_hash": "3996d790eac8194b702c3d924eb68147"
+    "mtime": 1798056015.3022556,
+    "seen": 1798056746.5324373,
+    "ast_hash": "08b8d1d806f8abc1005b6c0ab93abe18",
+    "semantic_hash": ""
   },
   "desktop/UacPrompt.cs": {
     "mtime": 1796144523.6026998,
@@ -415,10 +415,10 @@
     "semantic_hash": "fe914ea1ebbd5421341c3d76d8641f26"
   },
   "installer/Setup.ps1": {
-    "mtime": 1796153466.9151342,
-    "seen": 1796230943.94133,
-    "ast_hash": "c52df544f802fdf3d874dba257de8191",
-    "semantic_hash": "c52df544f802fdf3d874dba257de8191"
+    "mtime": 1798056344.6638913,
+    "seen": 1798056746.5324373,
+    "ast_hash": "3f62c7f543d63a6f02bee7910ad72b81",
+    "semantic_hash": ""
   },
   "installer/Uninstall.ps1": {
     "mtime": 1796144523.6464224,
@@ -577,8 +577,8 @@
     "semantic_hash": "4c5ce026f358351c3569c6111c276550"
   },
   "test/desktop-pointer/PointerProbe.java": {
-    "mtime": 1796144523.7115707,
-    "seen": 1796230943.9629588,
+    "mtime": 1798055866.4228966,
+    "seen": 1798056746.5324373,
     "ast_hash": "9b916759c671dba6ca3fe830a6c587b7",
     "semantic_hash": "9b916759c671dba6ca3fe830a6c587b7"
   },
@@ -607,10 +607,10 @@
     "semantic_hash": "b19b15f208d3d7786cbaaab382c8b9ba"
   },
   "test/desktop-session-host/WindowsDesktopDecision.cs": {
-    "mtime": 1796144523.7196987,
-    "seen": 1796230943.967226,
-    "ast_hash": "ce0c8eb638d8da4a97771e8c198dde03",
-    "semantic_hash": "ce0c8eb638d8da4a97771e8c198dde03"
+    "mtime": 1798056015.303764,
+    "seen": 1798056746.5324373,
+    "ast_hash": "48913706f46a0db1edc82ab02eeb3f6b",
+    "semantic_hash": ""
   },
   "test/phone-relay.test.mjs": {
     "mtime": 1796144523.7217166,
@@ -673,10 +673,10 @@
     "semantic_hash": "caa6adb82b77265b78a9c3a0aef4a470"
   },
   "windows-app/PrivateServer.App/PrivateServer.App.csproj": {
-    "mtime": 1796155838.5253305,
-    "seen": 1796230943.974664,
-    "ast_hash": "612f3619a08a0fee62ec8f274cc0d308",
-    "semantic_hash": "612f3619a08a0fee62ec8f274cc0d308"
+    "mtime": 1798055409.2812757,
+    "seen": 1798056746.5324373,
+    "ast_hash": "00775b40b2988b7876c40756b806d54c",
+    "semantic_hash": ""
   },
   "windows-app/PrivateServer.App/StopBarWindow.xaml": {
     "mtime": 1796153466.913621,
@@ -984,6 +984,48 @@
     "mtime": 1796229934.3442235,
     "seen": 1796231077.933764,
     "ast_hash": "dc1df21f819639e217b3fa090bd14e59",
+    "semantic_hash": ""
+  },
+  "screenshots/support-2026-12-02/android-after.png": {
+    "mtime": 1796233388.4019463,
+    "seen": 1797153629.475887,
+    "ast_hash": "64027448b0b4eb9679344c11ec847737",
+    "semantic_hash": ""
+  },
+  "screenshots/support-2026-12-02/android-button.png": {
+    "mtime": 1796233381.3099303,
+    "seen": 1797153629.475887,
+    "ast_hash": "3ca79edc1827214f59edda1e7be925e6",
+    "semantic_hash": ""
+  },
+  "screenshots/support-2026-12-02/windows-ar.png": {
+    "mtime": 1796232421.1062355,
+    "seen": 1797153629.475887,
+    "ast_hash": "66879262060b2e6ca1c0607769689a11",
+    "semantic_hash": ""
+  },
+  "screenshots/support-2026-12-02/windows-en.png": {
+    "mtime": 1796232415.6601274,
+    "seen": 1797153629.475887,
+    "ast_hash": "3670d3909fabf4b53cc82fe6b92c71b9",
+    "semantic_hash": ""
+  },
+  "screenshots/support-2026-12-02/windows-ui.png": {
+    "mtime": 1796233415.592049,
+    "seen": 1797153629.475887,
+    "ast_hash": "5be48eba6bb6bd03e3abdcedeef667d3",
+    "semantic_hash": ""
+  },
+  "test/android-gestures/GestureProbe.java": {
+    "mtime": 1798055929.8491857,
+    "seen": 1798056746.5324373,
+    "ast_hash": "ff9f4d818d11b3c02f80628558b3d512",
+    "semantic_hash": ""
+  },
+  "test/android-gestures/run-gesture-probe.ps1": {
+    "mtime": 1798055867.198677,
+    "seen": 1798056746.5324373,
+    "ast_hash": "9d0599f469e70412b2c7f8da317cc435",
     "semantic_hash": ""
   }
 }
