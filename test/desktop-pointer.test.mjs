@@ -33,7 +33,7 @@ test('Windows pointer mapping rounds and applies both positive and negative moni
     '/reference:System.Windows.Forms.dll','/reference:System.Web.Extensions.dll','/reference:System.ServiceProcess.dll',
     '/reference:System.Core.dll','/reference:System.Management.dll',...['UIAutomationClient','UIAutomationTypes','WindowsBase'].map((name) => '/reference:' + path.join(path.dirname(csc),'WPF',name + '.dll')),`/out:${binary}`,
     path.resolve('desktop/DesktopHost.cs'),path.resolve('desktop/DesktopPower.cs'),path.resolve('desktop/SessionService.cs'),
-    path.resolve('desktop/UacMonitor.cs'), path.resolve('desktop/UacPrompt.cs'), path.resolve('desktop/PhoneMic.cs'),
+    path.resolve('desktop/UacMonitor.cs'), path.resolve('desktop/UacPrompt.cs'), path.resolve('desktop/PhoneMic.cs'), path.resolve('desktop/StopBarFold.cs'),
     path.resolve(fixtures,'WindowsPointerMath.cs')],{ stdio:'inherit' })
   execFileSync(binary)
 })
