@@ -25,7 +25,7 @@ foreach ($name in 'desktop.mjs', 'session-host.mjs', 'resume.mjs', 'uac-alerts.m
     'enable-windows-sign-in.ps1', 'verify-windows-tls.ps1') {
     Copy-Item -LiteralPath (Join-Path $project "desktop\$name") -Destination (Join-Path $app 'desktop')
 }
-foreach ($name in 'setup.ps1', 'initialize.mjs') {
+foreach ($name in 'setup.ps1', 'connect-tailscale.ps1', 'initialize.mjs') {
     Copy-Item -LiteralPath (Join-Path $project "scripts\$name") -Destination (Join-Path $app 'scripts')
 }
 if (Test-Path -LiteralPath (Join-Path $project 'public')) {

@@ -12,6 +12,9 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <queries>
+        <package android:name="com.tailscale.ipn" />
+    </queries>
     <application android:label="@string/app_name" android:icon="@drawable/app_icon"
         android:allowBackup="false" android:supportsRtl="true" android:theme="@style/PrivateTheme"
         android:networkSecurityConfig="@xml/network">

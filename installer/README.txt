@@ -1,10 +1,9 @@
 Private Remote Control for Windows 10 22H2 / Windows 11 x64
 
 Verify the ZIP SHA-256, then extract all the files.
-Sign in to Tailscale and enable MagicDNS, HTTPS certificates and Run Unattended.
-Allow only your devices to reach the private Serve route. Keep Funnel off.
-From Administrator PowerShell, prepare the private route:
-    tailscale serve --bg --https=10000 http://127.0.0.1:4872
+Setup needs Tailscale. If it is missing, Setup opens its download page and continues after you install it and sign in.
+Setup also opens the page for MagicDNS and HTTPS certificates if they are off, and prepares the private route.
+In Tailscale, turn on Run Unattended to connect before Windows sign-in. Allow only your devices. Keep Funnel off.
 
 Run "Private Remote Control Setup.exe" (or Setup.cmd) in your normal Windows session. Setup verifies and installs Node.js LTS
 for your account and asks for one administrator approval to install the lock-screen

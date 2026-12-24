@@ -11,17 +11,10 @@ $project = Split-Path $PSScriptRoot -Parent
 $configPath = Join-Path $project 'config.local.json'
 $runtime = Join-Path $project 'runtime'
 $nodePath = (Get-Command $Node -CommandType Application -ErrorAction Stop).Source
-if (!(Test-Path -LiteralPath $Tailscale -PathType Leaf)) { throw 'Install Tailscale and sign in first.' }
-
-$statusJson = & $Tailscale status --json
-if ($LASTEXITCODE -ne 0) { throw 'Could not read the Tailscale connection status.' }
-$status = $statusJson | ConvertFrom-Json
-if ($status.BackendState -ne 'Running' -or !$status.Self.DNSName) { throw 'Sign in to Tailscale first.' }
+$status = & (Join-Path $PSScriptRoot 'connect-tailscale.ps1') -Tailscale $Tailscale
 $hostName = $status.Self.DNSName.TrimEnd('.')
 $login = ($status.User.PSObject.Properties | Where-Object Name -EQ ([string]$status.Self.UserID)).Value.LoginName
-if (!$login -or $status.CertDomains -notcontains $hostName) {
-    throw 'Enable MagicDNS and HTTPS certificates in your tailnet first.'
-}
+if (!$login) { throw 'Sign in to Tailscale with a personal account. A tagged device has no owner.' }
 
 function Set-PrivateAcl([string]$path, [bool]$directory) {
     $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -59,7 +52,11 @@ $funnel = if ($serve.AllowFunnel) { $serve.AllowFunnel.PSObject.Properties[$rout
 if ($funnel) { throw 'Disable Funnel for this HTTPS port first.' }
 if (!$handlers -or ([string]$handlers.PSObject.Properties['/'].Value.Proxy).TrimEnd('/') -ne $target) {
     if ($handlers) { throw 'This Tailscale HTTPS port is already serving another application.' }
-    throw "In an Administrator terminal, enable the private route with: tailscale serve --bg --https=$https $target"
+    # The first time, Tailscale may print a link here for turning on Serve, and wait for it.
+    & $Tailscale serve --bg "--https=$https" $target | Out-Host
+    if ($LASTEXITCODE -ne 0) {
+        throw "Could not open the private route. In an Administrator terminal run: tailscale serve --bg --https=$https $target"
+    }
 }
 
 $initialize = Join-Path $PSScriptRoot 'initialize.mjs'

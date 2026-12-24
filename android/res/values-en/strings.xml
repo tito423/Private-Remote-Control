@@ -750,4 +750,9 @@
     <string name="app_lock_add_fingerprint">Turn on fingerprint</string>
     <string name="app_lock_remove_fingerprint">Turn off fingerprint</string>
     <string name="app_lock_turn_off">Turn off app lock</string>
+    <string name="tailscale_needed">Tailscale is needed to connect</string>
+    <string name="tailscale_needed_hint">Install the free Tailscale app, sign in with the same account as the computer, then come back here.</string>
+    <string name="tailscale_get">Open Google Play</string>
+    <string name="tailscale_skip">Continue without it</string>
+    <string name="tailscale_open">Open Tailscale</string>
 </resources>

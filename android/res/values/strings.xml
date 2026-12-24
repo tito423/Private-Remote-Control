@@ -750,4 +750,9 @@
     <string name="app_lock_add_fingerprint">تفعيل البصمة</string>
     <string name="app_lock_remove_fingerprint">إيقاف البصمة</string>
     <string name="app_lock_turn_off">إيقاف قفل التطبيق</string>
+    <string name="tailscale_needed">يحتاج الاتصال إلى Tailscale</string>
+    <string name="tailscale_needed_hint">ثبّت تطبيق Tailscale المجاني، وسجّل الدخول بالحساب نفسه المستخدم على الكمبيوتر، ثم عُد إلى هنا.</string>
+    <string name="tailscale_get">فتح Google Play</string>
+    <string name="tailscale_skip">متابعة بدونه</string>
+    <string name="tailscale_open">فتح Tailscale</string>
 </resources>

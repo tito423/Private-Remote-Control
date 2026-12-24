@@ -17,6 +17,9 @@ if (!(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'app\server.mjs')) -or
     !(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'windows\PrivateRemoteControl.exe'))) {
     throw 'Extract the entire installer ZIP before running Setup.cmd.'
 }
+# Before anything is stopped or copied, so an update never leaves the computer without its server.
+& (Join-Path $PSScriptRoot 'app\scripts\connect-tailscale.ps1') | Out-Null
+
 foreach ($name in @($appTask, $serverTask)) {
     if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName $name }
 }

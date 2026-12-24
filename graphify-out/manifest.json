@@ -102,9 +102,9 @@
     "semantic_hash": ""
   },
   "android/src/app/privateserver/mobile/MainActivity.java": {
-    "mtime": 1798109952.0113695,
-    "seen": 1798111431.2142413,
-    "ast_hash": "a9eedb8fd11601cf660e6702d2a66687",
+    "mtime": 1798114203.004708,
+    "seen": 1798114572.9644585,
+    "ast_hash": "8962f97ba1adfea2212cc3d90c4c0266",
     "semantic_hash": ""
   },
   "android/src/app/privateserver/mobile/MediaPlaybackActivity.java": {
@@ -415,9 +415,9 @@
     "semantic_hash": "fe914ea1ebbd5421341c3d76d8641f26"
   },
   "installer/Setup.ps1": {
-    "mtime": 1798056344.6638913,
-    "seen": 1798056746.5324373,
-    "ast_hash": "3f62c7f543d63a6f02bee7910ad72b81",
+    "mtime": 1798114202.9979756,
+    "seen": 1798114572.9657948,
+    "ast_hash": "7a72a6811f00291b5da9129db6776c24",
     "semantic_hash": ""
   },
   "installer/Uninstall.ps1": {
@@ -427,10 +427,10 @@
     "semantic_hash": "39dfa57fbcb166fffe2d0a7d48303ca3"
   },
   "installer/build-installer.ps1": {
-    "mtime": 1796153466.9156463,
-    "seen": 1796230943.944219,
-    "ast_hash": "eb15f350bfde64993e298536b1c02d9f",
-    "semantic_hash": "eb15f350bfde64993e298536b1c02d9f"
+    "mtime": 1798114202.9989758,
+    "seen": 1798114572.9657948,
+    "ast_hash": "7ede435efa1bb99212c6fbcbd917f9ae",
+    "semantic_hash": ""
   },
   "installer/copy-runtime-notices.ps1": {
     "mtime": 1796144523.648943,
@@ -505,10 +505,10 @@
     "semantic_hash": "cbd2f76b28722db0961053625c96e156"
   },
   "scripts/setup.ps1": {
-    "mtime": 1796144523.691175,
-    "seen": 1796230943.9541297,
-    "ast_hash": "03951034fb3aca100344643fb3a54ee3",
-    "semantic_hash": "03951034fb3aca100344643fb3a54ee3"
+    "mtime": 1798114202.995985,
+    "seen": 1798114572.9657948,
+    "ast_hash": "a7a7376811f407545d1505bffb08584e",
+    "semantic_hash": ""
   },
   "server.mjs": {
     "mtime": 1798109936.3549585,
@@ -825,15 +825,15 @@
     "semantic_hash": "70a0a9632ea63d1838b7a7989ac561b2"
   },
   "README.ar.md": {
-    "mtime": 1798111414.1035817,
-    "seen": 1798111431.2153454,
-    "ast_hash": "cf547700b552f7782990ede61ae8f04a",
+    "mtime": 1798114225.4670613,
+    "seen": 1798114572.9657948,
+    "ast_hash": "a5a1bb095fab22705813b87b93688d42",
     "semantic_hash": ""
   },
   "README.md": {
-    "mtime": 1798111414.1020772,
-    "seen": 1798111431.2153454,
-    "ast_hash": "56a8f27e2e339fc1dcda06c318de76b6",
+    "mtime": 1798114225.4680617,
+    "seen": 1798114572.9657948,
+    "ast_hash": "2143be26aa5db07db5eccd281f4ce7bc",
     "semantic_hash": ""
   },
   "THIRD-PARTY-NOTICES.md": {
@@ -855,9 +855,9 @@
     "semantic_hash": ""
   },
   "installer/README.txt": {
-    "mtime": 1796153466.9161701,
-    "seen": 1796231077.933764,
-    "ast_hash": "8f5a9797e8f06a337ff2b6991165a053",
+    "mtime": 1798114203.000482,
+    "seen": 1798114572.9657948,
+    "ast_hash": "630202e0eb198e4d08ebdf2adbd602c8",
     "semantic_hash": ""
   },
   "licenses/Apache-2.0.txt": {
@@ -1062,6 +1062,24 @@
     "mtime": 1798110138.670474,
     "seen": 1798111431.2153454,
     "ast_hash": "d7a37bed7fd8c06b9d79eb7c8f760733",
+    "semantic_hash": ""
+  },
+  "android/src/app/privateserver/mobile/TailscaleApp.java": {
+    "mtime": 1798114203.0016687,
+    "seen": 1798114572.9644585,
+    "ast_hash": "3aac45123bac49257d18bfd8df098611",
+    "semantic_hash": ""
+  },
+  "scripts/connect-tailscale.ps1": {
+    "mtime": 1798114202.992379,
+    "seen": 1798114572.9657948,
+    "ast_hash": "ed699b0b6ab5fc898a400ebd2622b058",
+    "semantic_hash": ""
+  },
+  "test/connect-tailscale.test.mjs": {
+    "mtime": 1798114238.017243,
+    "seen": 1798114572.9657948,
+    "ast_hash": "3ae332eb0bd3aa30fab284631be46ad7",
     "semantic_hash": ""
   }
 }

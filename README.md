@@ -16,21 +16,18 @@ Both apps offer dark, light and ten colour themes (Classic paper, Night, Sepia, 
 
 ## Install on the host
 
-1. Limit the HTTPS port to the devices that need it. Enable MagicDNS and HTTPS certificates. If you use Tailnet Lock, approve the host before installing. In Tailscale on the host, enable Run Unattended to allow connections before Windows sign-in.
-2. Run this in an Administrator PowerShell on the host to configure private HTTPS. Tailscale Serve obtains and renews the TLS certificate for your node.
+1. Verify the installer ZIP against the release SHA-256. Extract it, then run `Private Remote Control Setup.exe` (or `Setup.cmd`) in your Windows session.
+2. Setup needs [Tailscale](https://tailscale.com/download/windows). If it is missing, Setup opens the download page and continues by itself after you install it and sign in. It also opens the page for MagicDNS and HTTPS certificates when they are off, then prepares the private HTTPS route. The first time, Tailscale may print a link for turning on Serve.
+3. Approve the Windows administrator prompt for the lock-screen service and the limited before-sign-in task. The setup dialog shows the HTTPS address and the first pairing code. Run Setup again to update the service and preserve pairing.
 
-   ```powershell
-   tailscale serve --bg --https=10000 http://127.0.0.1:4872
-   ```
-
-3. Verify the installer ZIP against the release SHA-256. Extract it, then run `Private Remote Control Setup.exe` (or `Setup.cmd`) in your Windows session. Approve the Windows administrator prompt for the lock-screen service and the limited before-sign-in task. The setup dialog shows the HTTPS address and the first pairing code. Run Setup again to update the service and preserve pairing.
+   In Tailscale on the host, enable Run Unattended to allow connections before Windows sign-in. Limit the HTTPS port to the devices that need it. If you use Tailnet Lock, approve the host.
 4. In the Windows companion, open the storage page and share the folders you choose. File sharing starts with an empty list. Enable writes only on folders that need them.
 
 For a source checkout, run `desktop/build.ps1` and `scripts/setup.ps1` in PowerShell, then run `npm start` in the repository root. For the Windows companion, build with `windows-app/build-portable.ps1` using the .NET 10 SDK and run its executable with `--project-dir` pointing to the checkout. The portable build also needs the .NET 10 Desktop Runtime. The ZIP installer includes its own .NET runtime.
 
 ## Install and pair a client
 
-- **Android.** Verify the release APK SHA-256 and its v2/v3 signature with Android SDK `apksigner`. Install the APK, open it and add the server using the HTTPS address on the laptop. Enter the current code.
+- **Android.** Verify the release APK SHA-256 and its v2/v3 signature with Android SDK `apksigner`. Install the APK, and open it. If Tailscale is missing, the app offers its Google Play page. Sign in with the same account, then add the server using the HTTPS address on the laptop. Enter the current code.
 - **Windows.** Verify the published binary hashes, open the app, and use the Client tab to add the HTTPS address and enter the pairing code.
 - Compare the pairing fingerprint on both screens. Open the Server tab to create another code or revoke a device. Each code expires after five minutes and works once.
 

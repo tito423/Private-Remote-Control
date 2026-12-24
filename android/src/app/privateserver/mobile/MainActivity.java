@@ -97,6 +97,7 @@ public final class MainActivity extends LocalizedActivity {
 
     private android.net.ConnectivityManager.NetworkCallback networkWatcher;
     private boolean firstResume = true;
+    private boolean waitingForTailscale;
 
     private void watchNetwork() {
         android.net.ConnectivityManager manager = getSystemService(android.net.ConnectivityManager.class);
@@ -114,6 +115,10 @@ public final class MainActivity extends LocalizedActivity {
     @Override protected void onResume() {
         super.onResume();
         UacAlerts.resume(this);
+        if (waitingForTailscale && TailscaleApp.installed(this) && !AppLock.locked(this)) {
+            waitingForTailscale = false;
+            askLaptop();
+        }
         if (!address.equals(AppSettings.currentLaptop())) {
             reconnectToCurrent();
             firstResume = false;
@@ -1480,6 +1485,14 @@ public final class MainActivity extends LocalizedActivity {
     }
 
     private void addLaptop() {
+        if (TailscaleApp.installed(this)) { askLaptop(); return; }
+        dialog(dialogBuilder().setTitle(R.string.tailscale_needed).setMessage(R.string.tailscale_needed_hint)
+            .setPositiveButton(R.string.tailscale_get, (window, which) -> { waitingForTailscale = true; TailscaleApp.open(this); })
+            .setNeutralButton(R.string.tailscale_skip, (window, which) -> askLaptop())
+            .setNegativeButton(R.string.cancel, null).create());
+    }
+
+    private void askLaptop() {
         LinearLayout form = column(); pad(form, 16, 8);
         EditText name = field("", "");
         EditText endpoint = field("", "https://device.tailnet.ts.net:10000");
@@ -1489,8 +1502,11 @@ public final class MainActivity extends LocalizedActivity {
         space(form, 12);
         labelled(form, getString(R.string.computer_address), endpoint);
         AlertDialog add = dialogBuilder().setTitle(R.string.laptop_add).setView(form)
-            .setNegativeButton(R.string.cancel, null).setPositiveButton(R.string.pair, null).create();
+            .setNegativeButton(R.string.cancel, null).setPositiveButton(R.string.pair, null)
+            .setNeutralButton(R.string.tailscale_open, null).create();
         dialog(add);
+        // Keep the form open while the user signs in to Tailscale.
+        add.getButton(DialogInterface.BUTTON_NEUTRAL).setOnClickListener(button -> TailscaleApp.open(this));
         add.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener(button -> {
             String label = name.getText().toString().trim();
             if (label.isEmpty()) { name.setError(getString(R.string.laptop_name)); return; }
