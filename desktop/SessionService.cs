@@ -86,7 +86,7 @@ internal sealed class SessionService : ServiceBase
             alertListener = CreateLocalPipe(Name + "-alerts", owner);
             secret = RandomBytes(32);
             WriteSecret();
-            uacMonitor = new UacMonitor(session => IsConsoleUnlocked(session) && IsOwnerSession(session),
+            uacMonitor = new UacMonitor(IsOwnerConsole, IsConsoleUnlocked,
                 message => Log(message, EventLogEntryType.Warning), CaptureUac);
             listening = Listen(listener, Serve);
             listeningForAlerts = Listen(alertListener, ServeAlerts);
@@ -338,9 +338,9 @@ internal sealed class SessionService : ServiceBase
         return true;
     }
 
-    private async Task<UacPrompt.Snapshot> CaptureUac(uint pid, uint session, long created)
+    private async Task<UacPrompt.Snapshot> CaptureUac(uint pid, uint session, long created, bool mayOpen)
     {
-        var payload = await RunUacHelper("uac-snap", null, pid, session, created, 0, stopping.Token).ConfigureAwait(false);
+        var payload = await RunUacHelper(mayOpen ? "uac-open" : "uac-snap", null, pid, session, created, 0, stopping.Token).ConfigureAwait(false);
         return payload.Length == 0 ? null : new JavaScriptSerializer().Deserialize<UacPrompt.Snapshot>(Encoding.UTF8.GetString(payload));
     }
 
@@ -504,7 +504,7 @@ internal sealed class SessionService : ServiceBase
             name.Length == RelayPrefix.Length + 32 && IsLowerHex(name.Substring(RelayPrefix.Length));
     }
 
-    internal static int RunUac(string name, string answer)
+    internal static int RunUac(string name, string answer, bool openWaiting)
     {
         if (!CanRunHelper(name) || (answer != null && answer != "yes" && answer != "no")) return 4;
         using (var pipe = CreateLocalPipe(name, null))
@@ -525,6 +525,7 @@ internal sealed class SessionService : ServiceBase
                     DesktopHost.Native.SetThreadDpiAwarenessContext(DesktopHost.Native.PerMonitorV2);
                     if (answer == null)
                     {
+                        if (openWaiting) UacPrompt.OpenIfWaiting(pid, created);
                         var image = UacPrompt.Capture(pid, created);
                         if (image != null) payload = Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(image));
                     }
@@ -594,6 +595,13 @@ internal sealed class SessionService : ServiceBase
         if (user != ConsoleUser.Owner || (consoleState != ConsoleLocked && consoleState != ConsoleUnlocked))
             return RelayMode.Refused;
         return full ? RelayMode.Full : RelayMode.Secure;
+    }
+
+    /// <summary>The owner's session on the physical screen, locked or not.</summary>
+    private bool IsOwnerConsole(uint session)
+    {
+        int state = ConsoleState(session);
+        return (state == ConsoleLocked || state == ConsoleUnlocked) && IsOwnerSession(session);
     }
 
     private bool IsOwnerSession(uint session) { return GetConsoleUser(session) == ConsoleUser.Owner; }

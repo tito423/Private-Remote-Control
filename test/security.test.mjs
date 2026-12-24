@@ -251,11 +251,12 @@ test('UAC alerts require a signed trusted phone and never go to devices trusted 
     delivered = await phone.request(route + '?after=' + delivered.data.cursor)
   }
   assert.equal(delivered.status, 200)
-  assert.deepEqual(delivered.data.alerts, [{ id: second, program: null, publisher: null, image: null }])
+  assert.deepEqual(delivered.data.alerts, [{ id: second, locked: false, program: null, publisher: null, image: null }])
   assert.equal((await guest.request()).status, 403)
   assert.equal((await computer.request()).status, 403)
   assert.equal((await phone.request('/api/desktop/stream?monitor=0&quality=1&uac=' + first)).status, 410)
   assert.equal((await guest.request('/api/desktop/stream?monitor=0&quality=1&uac=' + second)).status, 410)
+  assert.equal((await phone.request('/api/desktop/stream?monitor=0&quality=1&viewOnly=1&uac=' + second)).status, 410)
 
   const imagePath = route + '/image?id=' + second
   const answer = (device, id, choice = 'no') => device.request(route + '/answer', 'POST', { id, answer: choice })
@@ -263,7 +264,7 @@ test('UAC alerts require a signed trusted phone and never go to devices trusted 
   image = { id: second, program: 'Sample app', publisher: 'Verified publisher: Sample Ltd', jpeg: jpeg.toString('base64') }
   const enriched = await phone.request(route + '?after=' + delivered.data.cursor)
   assert.equal(enriched.status, 200)
-  assert.deepEqual(enriched.data.alerts, [{ id: second, program: image.program, publisher: image.publisher, image: imagePath }])
+  assert.deepEqual(enriched.data.alerts, [{ id: second, locked: false, program: image.program, publisher: image.publisher, image: imagePath }])
   const picture = await phone.request(imagePath)
   assert.equal(picture.status, 200)
   assert.equal(picture.headers['content-type'], 'image/jpeg')

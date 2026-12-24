@@ -135,8 +135,8 @@ public final class UacAlerts extends Service {
         TailnetAlerts.createChannel(this, strings);
     }
 
-    /** What the owner's alert offers so far. Each step only adds to the one before. */
-    private enum Stage { OPEN_ONLY, BUTTONS, PICTURE }
+    /** What the owner's alert offers so far. Each step only adds to the one before, until the laptop is locked. */
+    private enum Stage { LOCKED, OPEN_ONLY, BUTTONS, PICTURE }
 
     private final class UacPoll {
         private final Map<String, Stage> shown = new HashMap<>();
@@ -195,7 +195,8 @@ public final class UacAlerts extends Service {
                 active.add(id);
                 // The laptop lists a picture only once it has found the prompt's Yes and No buttons.
                 boolean answerable = (ALERT_ROUTE + "/image?id=" + id).equals(prompt.optString("image"));
-                advance(id, prompt, answerable ? Stage.BUTTONS : Stage.OPEN_ONLY, null);
+                advance(id, prompt, prompt.optBoolean("locked") ? Stage.LOCKED
+                    : answerable ? Stage.BUTTONS : Stage.OPEN_ONLY, null);
                 if (!answerable || stage(id) == Stage.PICTURE) continue;
                 // The buttons are already up; a slow or failed picture must not hold them back.
                 try {
@@ -221,9 +222,10 @@ public final class UacAlerts extends Service {
 
         private synchronized void advance(String id, JSONObject prompt, Stage next, Bitmap image) {
             Stage current = shown.get(id);
-            if (closed || (current != null && next.compareTo(current) <= 0)) return;
-            // Pop up for a new prompt, and again when a button-less alert gains its buttons. A picture is a quiet update.
-            showPrompt(remote.base, id, prompt, next, image, next != Stage.PICTURE);
+            if (closed || next == current ||
+                (current != null && next != Stage.LOCKED && next.compareTo(current) < 0)) return;
+            // Pop up for a new prompt, and again when a button-less alert gains its buttons. The rest are quiet updates.
+            showPrompt(remote.base, id, prompt, next, image, current == null || next == Stage.BUTTONS);
             shown.put(id, next);
         }
 
@@ -258,10 +260,10 @@ public final class UacAlerts extends Service {
         String title = strings.getString(R.string.uac_alert_laptop_title, direction.unicodeWrap(laptop.name));
         Notification.Builder detail = new Notification.Builder(this, ALERT_CHANNEL)
             .setSmallIcon(android.R.drawable.ic_lock_idle_lock).setContentTitle(title)
-            .setContentText(strings.getString(R.string.uac_alert_open))
+            .setContentText(strings.getString(stage == Stage.LOCKED ? R.string.uac_alert_locked : R.string.uac_alert_open))
             .setContentIntent(open).setCategory(Notification.CATEGORY_EVENT)
             .setVisibility(Notification.VISIBILITY_PRIVATE).setAutoCancel(true).setOnlyAlertOnce(!popUp);
-        if (stage != Stage.OPEN_ONLY) {
+        if (stage.compareTo(Stage.BUTTONS) >= 0) {
             String program = direction.unicodeWrap(label(prompt, "program", strings, R.string.uac_alert_unknown_program));
             String publisher = direction.unicodeWrap(label(prompt, "publisher", strings, R.string.uac_alert_unknown_publisher));
             String text = strings.getString(R.string.uac_alert_details, program, publisher);
@@ -368,6 +370,18 @@ public final class UacAlerts extends Service {
             .setContentTitle(strings.getString(R.string.uac_alert_title))
             .setContentText(strings.getString(message)).setVisibility(Notification.VISIBILITY_PRIVATE)
             .setTimeoutAfter(8000).setOnlyAlertOnce(true).setAutoCancel(true).build());
+    }
+
+    /** Android stops the monitor when the phone restarts or the app is updated. Bring it back without opening the app. */
+    public static final class RestartReceiver extends BroadcastReceiver {
+        @Override public void onReceive(Context context, Intent intent) {
+            String action = intent.getAction();
+            if (!Intent.ACTION_BOOT_COMPLETED.equals(action) && !Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) return;
+            AppSettings.init(context);
+            DeviceAuth.init(context);
+            try { resume(context); }
+            catch (RuntimeException refused) { Log.w("PrivateRemoteControl", "Android refused to restart laptop alerts."); }
+        }
     }
 
     public static final class AnswerReceiver extends BroadcastReceiver {

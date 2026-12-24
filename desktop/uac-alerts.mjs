@@ -29,6 +29,7 @@ export function makeUacAlerts({ auth, audit, isViewOnly, submitAnswer = answerUa
   let generation
   let processed = 0
   let online = false
+  let locked = false
   let viewer
   const recentViewers = []
 
@@ -100,7 +101,13 @@ export function makeUacAlerts({ auth, audit, isViewOnly, submitAnswer = answerUa
         }
       }
     }
-    const visible = active.get(snapshot.image?.id)
+    // Behind the lock screen no picture can come, so there is nothing to wait for.
+    const lockChanged = locked !== (snapshot.locked === true)
+    locked = snapshot.locked === true
+    if (locked) {
+      for (const prompt of active.values()) if (!prompt.announced) announce(prompt)
+    }
+    const visible = locked ? undefined : active.get(snapshot.image?.id)
     let imageChanged = false
     for (const prompt of active.values()) {
       if (prompt === visible) {
@@ -115,7 +122,7 @@ export function makeUacAlerts({ auth, audit, isViewOnly, submitAnswer = answerUa
     }
     const wasOnline = online
     online = true
-    if (!wasOnline || fresh.length || imageChanged) changed()
+    if (!wasOnline || fresh.length || imageChanged || lockChanged) changed()
   }
 
   function setViewer(session, endedSessionId) {
@@ -185,7 +192,7 @@ export function makeUacAlerts({ auth, audit, isViewOnly, submitAnswer = answerUa
     return {
       cursor: serverId + ':' + revision,
       alerts: online ? [...active.values()].filter((prompt) => prompt.announced && prompt.recipients.has(device.id)).map(({ id, image }) => ({
-        id, program: image?.program ?? null, publisher: image?.publisher ?? null,
+        id, locked, program: image?.program ?? null, publisher: image?.publisher ?? null,
         image: image ? '/api/desktop/uac-alerts/image?id=' + id : null,
       })) : [],
     }
@@ -227,6 +234,7 @@ export function makeUacAlerts({ auth, audit, isViewOnly, submitAnswer = answerUa
       choice = body?.answer
       if (choice !== 'yes' && choice !== 'no') throw failure(400, 'اختار نعم أو لا.')
       const prompt = requirePrompt(await auth.getDeviceById(device.id), id)
+      if (locked) throw failure(423, 'افتح قفل اللاب الأول.')
       if (prompt.answering || prompt.answered) throw failure(410, 'طلب صلاحية المسؤول خلص.')
       prompt.answering = true
       try {

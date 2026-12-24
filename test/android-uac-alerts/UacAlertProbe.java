@@ -30,7 +30,9 @@ public final class UacAlertProbe extends Instrumentation {
             check("buttons without the picture", this::buttonsWithoutPicture);
             check("late buttons pop up again", this::lateButtonsPopUpAgain);
             check("a repeated reply stays quiet", this::repeatedReplyIsQuiet);
+            check("a locked laptop shows an alert without buttons", this::lockedLaptop);
             check("the alert closes with the prompt", this::closesWithPrompt);
+            check("alerts come back after the phone restarts", this::comesBackAfterRestart);
         } catch (Throwable error) {
             failed = true;
             report.append(android.util.Log.getStackTraceString(error));
@@ -92,10 +94,56 @@ public final class UacAlertProbe extends Instrumentation {
         require(find(id).getPostTime() == posted, "the same reply must not post the alert again");
     }
 
+    private void lockedLaptop() throws Exception {
+        String id = id('e');
+        reply(prompt(id, false).put("locked", true));
+        String locked = alert(id).extras.getString(Notification.EXTRA_TEXT);
+        require(alert(id).actions == null, "a locked laptop cannot be answered");
+        require(popsUp(alert(id)), "a prompt on a locked laptop must pop up");
+        reply(prompt(id, false).put("locked", false));
+        require(!locked.equals(alert(id).extras.getString(Notification.EXTRA_TEXT)), "the alert must say the laptop is locked");
+        reply(prompt(id, true).put("locked", false));
+        requireButtons(alert(id));
+        require(popsUp(alert(id)), "unlocking must bring the buttons to the owner's attention");
+        reply(prompt(id, false).put("locked", true));
+        require(alert(id).actions == null, "locking again must take the buttons away");
+    }
+
     private void closesWithPrompt() throws Exception {
         reply(prompt(id('d'), true));
         reply();
         require(find(id('d')) == null, "the alert must close when the prompt does");
+    }
+
+    private void comesBackAfterRestart() throws Exception {
+        Context app = getTargetContext().getApplicationContext();
+        ClassLoader loader = app.getClassLoader();
+        BroadcastReceiver receiver = (BroadcastReceiver) loader.loadClass("app.privateserver.mobile.UacAlerts$RestartReceiver")
+            .getConstructor().newInstance();
+        Intent restarted = new Intent(Intent.ACTION_BOOT_COMPLETED);
+        receiver.onReceive(app, restarted);
+        SystemClock.sleep(1000);
+        require(!monitoring(), "a phone that is not paired has nothing to monitor");
+
+        Class<?> auth = loader.loadClass("app.privateserver.mobile.DeviceAuth");
+        Method prefs = auth.getDeclaredMethod("prefs"), key = auth.getDeclaredMethod("key", String.class);
+        prefs.setAccessible(true);
+        key.setAccessible(true);
+        SharedPreferences pairing = (SharedPreferences) prefs.invoke(null);
+        String laptop = (String) key.invoke(null, LAPTOP);
+        pairing.edit().putString(laptop + "#id", "probe").putString(laptop + "#pin", "probe").putString(laptop + "#tls", "probe").commit();
+        receiver.onReceive(app, restarted);
+        SystemClock.sleep(2000);
+        require(monitoring(), "the monitor did not start by itself");
+    }
+
+    private boolean monitoring() {
+        // Android may hold back the monitor's own notification for ten seconds, so ask for the service itself.
+        ActivityManager manager = getTargetContext().getSystemService(ActivityManager.class);
+        for (ActivityManager.RunningServiceInfo service : manager.getRunningServices(50)) {
+            if (service.foreground && service.service.getClassName().equals("app.privateserver.mobile.UacAlerts")) return true;
+        }
+        return false;
     }
 
     private void reply(JSONObject... prompts) throws Exception {

@@ -77,7 +77,7 @@ public final class PhoneHostSettingsActivity extends LocalizedActivity {
             .setPositiveButton(R.string.phone_control_open_settings, (dialog, which) ->
                 startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)))
             .show());
-        battery = button(content, R.string.phone_control_battery, false, this::askBattery);
+        battery = button(content, R.string.phone_control_battery, false, () -> BackgroundAccess.ask(this));
         setContentView(scroll);
         refresh();
     }
@@ -89,17 +89,6 @@ public final class PhoneHostSettingsActivity extends LocalizedActivity {
             return manager.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay());
         }
         return manager.createScreenCaptureIntent();
-    }
-
-    private void askBattery() {
-        android.os.PowerManager power = getSystemService(android.os.PowerManager.class);
-        if (power.isIgnoringBatteryOptimizations(getPackageName())) { refresh(); return; }
-        try {
-            startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
-                .setData(android.net.Uri.parse("package:" + getPackageName())));
-        } catch (RuntimeException error) {
-            startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
-        }
     }
 
     @Override protected void onResume() {
@@ -127,8 +116,7 @@ public final class PhoneHostSettingsActivity extends LocalizedActivity {
         enable.setEnabled(eligible);
         approve.setVisibility(request ? View.VISIBLE : View.GONE);
         controlStatus.setText(PhoneControlService.enabled(this) ? R.string.phone_control_on : R.string.phone_control_off);
-        android.os.PowerManager power = getSystemService(android.os.PowerManager.class);
-        battery.setVisibility(power.isIgnoringBatteryOptimizations(getPackageName()) ? View.GONE : View.VISIBLE);
+        battery.setVisibility(BackgroundAccess.allowed(this) ? View.GONE : View.VISIBLE);
         refuse.setVisibility(request ? View.VISIBLE : View.GONE);
         approve.setEnabled(request && !host.deciding());
         refuse.setEnabled(request && !host.deciding());

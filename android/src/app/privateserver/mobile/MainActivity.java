@@ -29,6 +29,7 @@ public final class MainActivity extends LocalizedActivity {
     private static final int PAGE_LIMIT = 200;
     private static final int REQ_UAC_NOTIFICATIONS = 202;
     private static final int REQ_TAILNET_NOTIFICATIONS = 203;
+    private static final int REQ_APP_LOCK = 204;
     private final ExecutorService workers = Executors.newFixedThreadPool(4);
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final FileThumbnails thumbnails = new FileThumbnails();
@@ -1242,6 +1243,7 @@ public final class MainActivity extends LocalizedActivity {
 
     @Override protected void onActivityResult(int request,int code,Intent data) {
         super.onActivityResult(request,code,data);
+        if (request == REQ_APP_LOCK && code == RESULT_OK) appLockMenu();
         if (code != RESULT_OK || data == null) return;
         try {
             if (request == 102 && selection != null && downloadAddress != null && data.getData() != null) {
@@ -1607,6 +1609,8 @@ public final class MainActivity extends LocalizedActivity {
         settingRow(list,"test",getString(R.string.test_connection),getString(R.string.test_connection_hint),this::testConnection);
         settingRow(list,"lock",getString(R.string.connection_security),DeviceAuth.paired(address) ? getString(R.string.paired_with_device_key) : getString(R.string.not_paired_with_device_key),
             () -> closeSettings(this::securityMenu));
+        settingRow(list, "app-lock", getString(R.string.app_lock), getString(AppLock.enabled(this) ? R.string.app_lock_on : R.string.app_lock_off),
+            () -> closeSettings(this::openAppLock));
         toggleRow(list, getString(R.string.uac_alert_channel), getString(R.string.uac_alert_setting_hint),
             UacAlerts.enabled(address) && UacAlerts.allowed(this), this::toggleUacAlerts);
         String version = "";
@@ -1641,7 +1645,38 @@ public final class MainActivity extends LocalizedActivity {
             closeSettings(() -> requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, REQ_UAC_NOTIFICATIONS));
         } else {
             UacAlerts.enable(this, address);
+            BackgroundAccess.ask(this);
         }
+    }
+
+    private void openAppLock() {
+        startActivityForResult(AppLockActivity.intent(this, AppLock.enabled(this)
+            ? AppLockActivity.Mode.CONFIRM : AppLockActivity.Mode.NEW_PASSWORD), REQ_APP_LOCK);
+    }
+
+    /** Shown only after the current password, pattern or fingerprint was given again. */
+    private void appLockMenu() {
+        boolean pattern = AppLock.has(this, AppLock.Secret.PATTERN), fingerprint = AppLock.fingerprintEnabled(this);
+        List<String> labels = new ArrayList<>();
+        List<Runnable> actions = new ArrayList<>();
+        labels.add(getString(R.string.app_lock_change_password));
+        actions.add(() -> startActivity(AppLockActivity.intent(this, AppLockActivity.Mode.NEW_PASSWORD)));
+        labels.add(getString(pattern ? R.string.app_lock_change_pattern : R.string.app_lock_add_pattern));
+        actions.add(() -> startActivity(AppLockActivity.intent(this, AppLockActivity.Mode.NEW_PATTERN)));
+        if (pattern) {
+            labels.add(getString(R.string.app_lock_remove_pattern));
+            actions.add(() -> AppLock.removePattern(this));
+        }
+        if (AppLock.fingerprintSupported(this)) {
+            labels.add(getString(fingerprint ? R.string.app_lock_remove_fingerprint : R.string.app_lock_add_fingerprint));
+            actions.add(() -> {
+                if (fingerprint) AppLock.fingerprintEnabled(this, false);
+                else startActivity(AppLockActivity.intent(this, AppLockActivity.Mode.NEW_FINGERPRINT));
+            });
+        }
+        labels.add(getString(R.string.app_lock_turn_off));
+        actions.add(() -> AppLock.disable(this));
+        menu(getString(R.string.app_lock), labels.toArray(new String[0]), index -> actions.get(index).run());
     }
 
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {

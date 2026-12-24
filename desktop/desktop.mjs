@@ -663,10 +663,9 @@ export function makeDesktop({
     protoV2 = false,
     clipboard = true,
     signed = true,
-    requireSecure = false,
     resumable = false,
   } = {}) {
-    resumable = resumable && protoV2 && signed && !requireSecure && Boolean(device.publicKey)
+    resumable = resumable && protoV2 && signed && Boolean(device.publicKey)
     if (!await available()) {
       console.warn('Desktop stream did not start: desktop-helper-unavailable')
       throw failure(503, SCREEN_START_FAILED)
@@ -732,7 +731,7 @@ export function makeDesktop({
       startingSession = { deviceId: liveDevice.id, cancel }
       response.once('close', abort)
       try {
-        const result = await openLockScreen(monitor, quality, useExternalStopBar, cancel.signal, !requireSecure)
+        const result = await openLockScreen(monitor, quality, useExternalStopBar, cancel.signal, true)
         helper = result.helper
         fullDesktop = Boolean(helper) && result.fullDesktop === true
         signIn = result.signIn === true
@@ -748,7 +747,6 @@ export function makeDesktop({
         startingSession = null
       }
     }
-    if (requireSecure && !helper) throw failure(410, 'طلب صلاحية المسؤول خلص أو الشاشة المحمية مش متاحة.')
     if (sessionHostRefusal === 'console-unavailable') throw failure(503, SCREEN_START_FAILED)
     const waitForImage = Boolean(canUseSessionHost)
     const lockScreen = Boolean(helper) && !fullDesktop
@@ -914,18 +912,7 @@ export function makeDesktop({
         }
       }
       const chunks = frames()
-      let next = await chunks.next()
-      let initialCursor
-      if (requireSecure) {
-        while (!next.done && lockScreenActive && !session.secureFrame) {
-          if (next.value.readInt32BE(0) === -1) initialCursor = next.value
-          next = await chunks.next()
-        }
-        if (!session.secureFrame) {
-          await chunks.return()
-          throw failure(410, 'طلب صلاحية المسؤول خلص أو الشاشة المحمية مش متاحة.')
-        }
-      }
+      const next = await chunks.next()
       clearTimeout(starting)
       if (next.done) {
         endReason = startupTimedOut ? 'first-frame-timeout' : 'helper-exited-before-first-frame'
@@ -957,7 +944,6 @@ export function makeDesktop({
       })
       audit?.emit('session-started', sessionSummary(session))
       const packets = (async function* () {
-        if (initialCursor) yield initialCursor
         yield next.value
         for await (const chunk of chunks) yield chunk
       })()

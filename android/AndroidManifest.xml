@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    android:versionCode="23" android:versionName="2.1.8">
+    android:versionCode="24" android:versionName="2.2.0">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -11,6 +11,7 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <application android:label="@string/app_name" android:icon="@drawable/app_icon"
         android:allowBackup="false" android:supportsRtl="true" android:theme="@style/PrivateTheme"
         android:networkSecurityConfig="@xml/network">
@@ -27,6 +28,8 @@
             </intent-filter>
         </activity>
         <activity android:name=".PhoneHostSettingsActivity" android:exported="false" />
+        <activity android:name=".AppLockActivity" android:exported="false" android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|keyboardHidden" android:windowSoftInputMode="stateHidden|adjustResize" />
         <service android:name=".PhoneHostService" android:exported="false"
             android:foregroundServiceType="specialUse|mediaProjection">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
@@ -63,6 +66,12 @@
                 android:value="Owner-enabled monitoring for their paired computer's administrator consent prompts over the private network" />
         </service>
         <receiver android:name=".UacAlerts$AnswerReceiver" android:exported="false" />
+        <receiver android:name=".UacAlerts$RestartReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
         <activity android:name=".UacAlerts$ConfirmAnswer" android:exported="false" android:excludeFromRecents="true" />
         <receiver android:name=".TailnetAlerts$DecisionReceiver" android:exported="false" />
         <activity android:name=".TailnetAlerts$ConfirmSign" android:exported="false"

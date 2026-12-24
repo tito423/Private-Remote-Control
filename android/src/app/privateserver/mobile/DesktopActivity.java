@@ -1678,7 +1678,7 @@ public final class DesktopActivity extends LocalizedActivity {
             try {
                 String path = "/api/desktop/stream?monitor=" + monitor + "&quality=" + mode
                     + "&cursor=local&v=2&clipboard=" + (wantClip ? "1" : "0")
-                    + (viewOnly ? "&viewOnly=1" : "") + (prompt == null ? "&resume=1" : "&uac=" + Uri.encode(prompt));
+                    + (viewOnly ? "&viewOnly=1" : "") + "&resume=1" + (prompt == null ? "" : "&uac=" + Uri.encode(prompt));
                 if (phone) {
                     connection = phoneRelay.viewer(phoneDevice, phoneViewOnly);
                 } else if (resume) {

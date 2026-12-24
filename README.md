@@ -46,6 +46,10 @@ It moves RDP to port 33489, allows it only from your own Android devices on the 
 
 ## Security
 
+The Android app has an optional lock: a password, plus a pattern and a fingerprint if you add them. Turn it on under Settings, App lock. It asks again after a minute in the background. If you forget the password, clear the app data and pair the laptop again. The Yes button on a Windows permission alert asks for the phone's own lock, not the app lock.
+
+While the laptop is locked, a Windows permission prompt still alerts the phone, without its picture or buttons. Open the alert, sign in to Windows, then answer.
+
 Node listens on `127.0.0.1`. Use Tailscale Serve inside your tailnet and leave Funnel off. The apps validate the HTTPS certificate and hostname. Pairing pins both the HTTPS leaf certificate’s public key and the server’s application signing key. If the TLS public key changes, create a new code and pair again. Subsequent API calls use a fresh challenge signed with the paired device’s private key. Android uses Android Keystore, and the Windows app protects its device key with Windows DPAPI.
 
 Trusted devices can start an unattended Windows session and control the protected desktop. A paired, untrusted device needs approval on the host for each control session. View-only sessions block input. The host shows a session indicator with Stop and ends live sessions when a device is revoked. The administrator prompt on a trusted phone shows a temporary screenshot, program, and publisher. Approving requires the phone to be securely unlocked and the same prompt to still be open. Prompts and answers are audited. Windows controls whether software Ctrl+Alt+Del is available through its security policy.

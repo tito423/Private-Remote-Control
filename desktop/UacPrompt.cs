@@ -14,6 +14,9 @@ internal static class UacPrompt
 {
     internal const int MaxJpeg = 150 * 1024;
     internal const int MaxPacket = 212 * 1024;
+    private const int ShowRestore = 9;
+    private const uint MouseMove = 0x0001;
+    private static readonly TimeSpan IdleBeforeOpening = TimeSpan.FromSeconds(4);
     private static readonly string ConsentPath = Path.Combine(Environment.SystemDirectory, "consent.exe");
 
     internal sealed class Snapshot
@@ -41,6 +44,44 @@ internal static class UacPrompt
         catch (ArgumentException) { return 0; }
         catch (InvalidOperationException) { return 0; }
         catch (System.ComponentModel.Win32Exception) { return 0; }
+    }
+
+    /// <summary>
+    /// Windows leaves a prompt from a background program minimized in the taskbar, where the phone can neither
+    /// see nor answer it. Opens it the way a click on its taskbar button does. It never answers the prompt.
+    /// Someone using the laptop right now is not interrupted.
+    /// </summary>
+    internal static void OpenIfWaiting(uint pid, long created)
+    {
+        uint session = SessionService.ActiveConsoleSession;
+        if (!SessionService.IsConsoleUnlocked(session) || !DesktopHost.Native.OnOrdinaryDesktop() ||
+            ProcessCreation(pid, session) != created || SinceLastInput() < IdleBeforeOpening) return;
+        IntPtr waiting = WaitingWindow(pid);
+        if (waiting == IntPtr.Zero) return;
+        // Windows lets only the program with the latest input change the foreground window. This moves nothing.
+        mouse_event(MouseMove, 0, 0, 0, UIntPtr.Zero);
+        ShowWindowAsync(waiting, ShowRestore);
+        SetForegroundWindow(waiting);
+    }
+
+    private static IntPtr WaitingWindow(uint pid)
+    {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((window, unused) => {
+            uint owner;
+            GetWindowThreadProcessId(window, out owner);
+            if (owner != pid || !IsWindowVisible(window) || !IsIconic(window)) return true;
+            found = window;
+            return false;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    private static TimeSpan SinceLastInput()
+    {
+        var last = new LastInput { Size = (uint)Marshal.SizeOf(typeof(LastInput)) };
+        if (!GetLastInputInfo(ref last)) return TimeSpan.Zero;
+        return TimeSpan.FromMilliseconds(unchecked((uint)Environment.TickCount - last.Tick));
     }
 
     internal static Snapshot Capture(uint pid, long created)
@@ -220,6 +261,15 @@ internal static class UacPrompt
 
     [StructLayout(LayoutKind.Sequential)]
     private struct WindowRect { internal int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LastInput { internal uint Size, Tick; }
+    private delegate bool WindowVisitor(IntPtr window, IntPtr parameter);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(WindowVisitor visitor, IntPtr parameter);
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr window, int command);
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool GetLastInputInfo(ref LastInput last);
+    [DllImport("user32.dll")] private static extern void mouse_event(uint flags, int x, int y, uint data, UIntPtr extra);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);

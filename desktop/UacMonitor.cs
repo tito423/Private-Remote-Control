@@ -14,12 +14,15 @@ internal sealed class UacMonitor : IDisposable
     // The phone offers Yes / No only with a picture of the prompt, so keep trying while the prompt is open.
     private static readonly TimeSpan FirstRetry = TimeSpan.FromMilliseconds(300);
     private static readonly TimeSpan SlowestRetry = TimeSpan.FromSeconds(5);
+    // A prompt raised by a background program waits minimized in the taskbar. Try to open it for about a minute.
+    private const int MaxOpenAttempts = 12;
     private static readonly DateTime UnixEpoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
     private static readonly SecurityIdentifier SystemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
 
-    private readonly Func<uint, bool> isOwnerConsoleUnlocked;
+    private readonly Func<uint, bool> isOwnerConsole;
+    private readonly Func<uint, bool> isUnlocked;
     private readonly Action<string> logWarning;
-    private readonly Func<uint, uint, long, Task<UacPrompt.Snapshot>> capture;
+    private readonly Func<uint, uint, long, bool, Task<UacPrompt.Snapshot>> capture;
     private readonly object gate = new object();
     private readonly string generation = Guid.NewGuid().ToString("N");
     private readonly Queue<PromptEvent> events = new Queue<PromptEvent>();
@@ -29,10 +32,11 @@ internal sealed class UacMonitor : IDisposable
     private int sequence;
     private bool disposed;
 
-    internal UacMonitor(Func<uint, bool> isOwnerConsoleUnlocked, Action<string> logWarning,
-        Func<uint, uint, long, Task<UacPrompt.Snapshot>> capture)
+    internal UacMonitor(Func<uint, bool> isOwnerConsole, Func<uint, bool> isUnlocked, Action<string> logWarning,
+        Func<uint, uint, long, bool, Task<UacPrompt.Snapshot>> capture)
     {
-        this.isOwnerConsoleUnlocked = isOwnerConsoleUnlocked;
+        this.isOwnerConsole = isOwnerConsole;
+        this.isUnlocked = isUnlocked;
         this.logWarning = logWarning;
         this.capture = capture;
         started = new ManagementEventWatcher("SELECT * FROM Win32_ProcessStartTrace WHERE ProcessName = 'consent.exe'");
@@ -58,7 +62,7 @@ internal sealed class UacMonitor : IDisposable
                 var sid = item["Sid"] as byte[];
                 if (sid == null || !SystemSid.Equals(new SecurityIdentifier(sid, 0))) return;
                 uint session = (uint)item["SessionID"];
-                if (!isOwnerConsoleUnlocked(session)) return;
+                if (!isOwnerConsole(session)) return;
                 uint pid = (uint)item["ProcessID"];
                 lock (gate) Begin(pid, session, TraceTime(item));
             }
@@ -100,7 +104,12 @@ internal sealed class UacMonitor : IDisposable
 
     private async Task Capture(uint pid, LivePrompt live)
     {
-        var image = await CaptureUntilReady(() => capture(pid, live.Event.session, live.Created),
+        int openAttempts = 0;
+        var image = await CaptureUntilReady(() => {
+                // Behind the lock screen there is nothing to read, and nothing may be opened.
+                if (!isUnlocked(live.Event.session)) return Task.FromResult<UacPrompt.Snapshot>(null);
+                return capture(pid, live.Event.session, live.Created, openAttempts++ < MaxOpenAttempts);
+            },
             () => { lock (gate) return StillOpen(pid, live); }, logWarning, FirstRetry).ConfigureAwait(false);
         lock (gate)
         {
@@ -187,7 +196,7 @@ internal sealed class UacMonitor : IDisposable
                     try
                     {
                         uint pid = (uint)process.Id, session = (uint)process.SessionId;
-                        if (active.ContainsKey(pid) || process.HasExited || !isOwnerConsoleUnlocked(session)) continue;
+                        if (active.ContainsKey(pid) || process.HasExited || !isOwnerConsole(session)) continue;
                         Begin(pid, session, Milliseconds(process.StartTime.ToUniversalTime()));
                     }
                     catch (InvalidOperationException) { }
@@ -195,17 +204,19 @@ internal sealed class UacMonitor : IDisposable
                 }
             }
             // Only the current visible prompt has a screenshot. Journal entries carry metadata only.
-            var visible = active.Values.OrderByDescending(live => live.Event.seq).FirstOrDefault(live => live.Image != null);
+            // A locked laptop still announces its prompts, without their picture or buttons.
+            bool locked = active.Values.Any(live => !isUnlocked(live.Event.session));
+            var visible = locked ? null : active.Values.OrderByDescending(live => live.Event.seq).FirstOrDefault(live => live.Image != null);
             var image = visible == null ? null : new {
                 id = visible.Event.id, jpeg = visible.Image.jpeg, program = visible.Image.program, publisher = visible.Image.publisher,
             };
-            return new JavaScriptSerializer().Serialize(new { generation = generation, events = events.ToArray(), image = image });
+            return new JavaScriptSerializer().Serialize(new { generation = generation, events = events.ToArray(), locked = locked, image = image });
         }
     }
 
     private bool IsOpen(uint pid, LivePrompt live)
     {
-        return isOwnerConsoleUnlocked(live.Event.session) && UacPrompt.ProcessCreation(pid, live.Event.session) == live.Created;
+        return isOwnerConsole(live.Event.session) && UacPrompt.ProcessCreation(pid, live.Event.session) == live.Created;
     }
 
     internal byte BeginAnswer(string id, out uint pid, out uint session, out long created, out long window)
@@ -216,7 +227,7 @@ internal sealed class UacMonitor : IDisposable
         {
             var match = active.FirstOrDefault(item => item.Value.Event.id == id);
             if (match.Value == null || !IsOpen(match.Key, match.Value) || match.Value.AnswerStarted) return 2;
-            if (match.Value.Image == null) return 0;
+            if (match.Value.Image == null || !isUnlocked(match.Value.Event.session)) return 0;
             match.Value.AnswerStarted = true;
             pid = match.Key;
             session = match.Value.Event.session;

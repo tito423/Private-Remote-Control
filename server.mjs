@@ -507,7 +507,6 @@ export async function serve(config, {
               protoV2: url.searchParams.get('v') === '2',
               clipboard: url.searchParams.get('clipboard') !== '0',
               signed,
-              requireSecure: uac !== null,
               resumable: url.searchParams.get('resume') === '1',
             },
           )

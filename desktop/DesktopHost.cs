@@ -50,8 +50,9 @@ internal static class DesktopHost
         {
             if (args.Length == 2 && args[0] == "service") return SessionService.Run(args[1]);
             if (args.Length == 2 && args[0] == "relay") return SessionService.RunRelay(args[1]);
-            if (args.Length == 2 && args[0] == "uac-snap") return SessionService.RunUac(args[1], null);
-            if (args.Length == 3 && args[0] == "uac-answer") return SessionService.RunUac(args[1], args[2]);
+            if (args.Length == 2 && args[0] == "uac-snap") return SessionService.RunUac(args[1], null, false);
+            if (args.Length == 2 && args[0] == "uac-open") return SessionService.RunUac(args[1], null, true);
+            if (args.Length == 3 && args[0] == "uac-answer") return SessionService.RunUac(args[1], args[2], false);
             if (args.Length == 3 && args[0] == "rdp-power")
                 return DesktopPower.WatchWindowsSignIn(args[1], args[2]);
 

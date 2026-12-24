@@ -320,7 +320,7 @@ test('Winlogon input reaches the relay only from the signed trusted control sess
     onSecureViewer: (...change) => views.push(change),
     onSecureInput: (sessionId) => controls.push(sessionId),
     onHeader(socket) {
-      socket.write(Buffer.concat([Buffer.from([1]), lockFrame]))
+      socket.write(Buffer.concat([Buffer.from([4]), lockFrame]))
       socket.on('data', (chunk) => {
         packets.push(chunk.toString('utf8'))
         socket.write(int32(-4))
@@ -336,19 +336,10 @@ test('Winlogon input reaches the relay only from the signed trusted control sess
     assert.throws(() => result.desktop.input({ ...result.device, id: 'other' }, message), { status: 409 })
     assert.equal(result.desktop.input(result.device, message).ok, true)
   }
-  await result.desktop.stream(result.response, result.device, 0, 1, false, { requireSecure: true })
+  await result.desktop.stream(result.response, result.device, 0, 1)
   assert.deepEqual(packets, ['[{"op":"move","x":0.4,"y":0.5}]\n'])
   assert.deepEqual(views, [[{ id: session, deviceId: result.device.id }], [null, session]])
   assert.deepEqual(controls, [session])
-})
-
-test('Opening an alert in view-only mode never connects to the protected-screen relay', async (t) => {
-  const result = await setup(t)
-  await assert.rejects(
-    result.desktop.stream(result.response, result.device, 0, 1, false, { requireSecure: true, viewOnly: true }),
-    { status: 410 },
-  )
-  assert.equal(result.connections, 0)
 })
 
 test('UAC audit associates a short prompt with the secure viewer and input after it closes', async () => {
@@ -402,4 +393,32 @@ test('A phone alert waits for the picture its Yes / No buttons need, but not for
   assert.deepEqual(await shown(), [{ id: slow, buttons: false }], 'a prompt with no picture is still announced')
   await alerts.update({ generation, events, image: picture(slow) })
   assert.deepEqual(await shown(), [{ id: slow, buttons: true }])
+})
+
+test('A prompt behind the lock screen is announced at once, and answered only after the laptop is unlocked', async () => {
+  const phone = { id: 'phone', trusted: true, platform: 'android', legacy: false }
+  const answers = []
+  const alerts = makeUacAlerts({
+    auth: { listDevices: async () => [phone], getDeviceById: async () => phone },
+    audit: { log() {} }, isViewOnly: () => false,
+    submitAnswer: async (id, choice) => { answers.push([id, choice]); return { result: 'ok' } },
+  })
+  const id = '7'.repeat(32), generation = '6'.repeat(32), events = [{ id, phase: 'start', seq: 1 }]
+  const image = { id, jpeg: Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64') }
+  const read = async () => (await alerts.read(phone, '', { destroyed: false })).alerts
+  const approve = () => alerts.answer(phone, async () => ({ id, answer: 'yes' }))
+
+  await alerts.update({ generation, events, locked: true, image })
+  assert.deepEqual(await read(), [{ id, locked: true, program: null, publisher: null, image: null }])
+  await assert.rejects(approve(), { status: 423 })
+  assert.deepEqual(answers, [], 'nothing may be approved behind the lock screen')
+
+  await alerts.update({ generation, events, locked: false, image })
+  const [unlocked] = await read()
+  assert.equal(unlocked.locked, false)
+  assert.ok(unlocked.image)
+  assert.deepEqual(await approve(), { result: 'approved' })
+
+  await alerts.update({ generation, events, locked: true, image })
+  assert.equal((await read())[0].image, null, 'locking again hides the picture')
 })
