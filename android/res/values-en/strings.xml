@@ -755,4 +755,11 @@
     <string name="tailscale_get">Open Google Play</string>
     <string name="tailscale_skip">Continue without it</string>
     <string name="tailscale_open">Open Tailscale</string>
+    <string name="laptop_alert_connecting">Connecting to %1$s…</string>
+    <string name="laptop_alert_connected">Connected to %1$s. Last reply %2$s</string>
+    <string name="laptop_alert_silent">No reply from %1$s since %2$s. Its alerts cannot reach you until it reconnects.</string>
+    <string name="background_battery_hint">Battery saving stops laptop alerts after you leave the app. Allow the app to run in the background.</string>
+    <string name="background_battery_allow">Allow background use</string>
+    <string name="background_launch_hint">Your phone may stop this app after you leave it. In App launch, turn off Manage automatically for this app and leave all three options on.</string>
+    <string name="background_launch_open">Open the setting</string>
 </resources>

@@ -755,4 +755,11 @@
     <string name="tailscale_get">فتح Google Play</string>
     <string name="tailscale_skip">متابعة بدونه</string>
     <string name="tailscale_open">فتح Tailscale</string>
+    <string name="laptop_alert_connecting">جارٍ الاتصال بـ%1$s…</string>
+    <string name="laptop_alert_connected">متصل بـ%1$s. آخر رد %2$s</string>
+    <string name="laptop_alert_silent">لا رد من %1$s منذ %2$s. لن تصلك تنبيهاته حتى يعود الاتصال.</string>
+    <string name="background_battery_hint">يوقف توفير البطارية تنبيهات اللابتوب بعد خروجك من التطبيق. اسمح للتطبيق بالعمل في الخلفية.</string>
+    <string name="background_battery_allow">السماح بالعمل في الخلفية</string>
+    <string name="background_launch_hint">قد يوقف هاتفك هذا التطبيق بعد خروجك منه. في قائمة App launch أوقف «الإدارة التلقائية» لهذا التطبيق، واترك الخيارات الثلاثة مفعّلة.</string>
+    <string name="background_launch_open">فتح الإعداد</string>
 </resources>

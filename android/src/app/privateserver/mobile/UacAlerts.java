@@ -2,6 +2,7 @@ package app.privateserver.mobile;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlarmManager;
 import android.app.KeyguardManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -14,11 +15,17 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.PowerManager;
+import android.os.SystemClock;
 import android.text.BidiFormatter;
+import android.text.format.DateFormat;
 import android.util.Log;
 import android.widget.Toast;
 import org.json.JSONArray;
@@ -27,11 +34,14 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 public final class UacAlerts extends Service {
     static final String EXTRA_PROMPT = "app.privateserver.mobile.UAC_PROMPT";
@@ -42,9 +52,19 @@ public final class UacAlerts extends Service {
     private static final String ALERT_CHANNEL = "uac-prompts";
     private static final int MONITOR_ID = 6741, ALERT_ID = 6742, RESULT_ID = 6743;
     private static final String ALERT_ROUTE = "/api/desktop/uac-alerts";
+    /** Longer than one 18-second poll and its retry, so a single slow reply is not reported as a lost laptop. */
+    private static final long SILENT_AFTER_MS = 60_000;
+    /** Brings the monitor back if the phone stopped it. Android allows idle alarms about every nine minutes. */
+    private static final long CHECKUP_MS = 10 * 60_000;
 
     private final Map<String, UacPoll> polls = new HashMap<>();
     private final Map<String, TailnetAlerts> tailnet = new HashMap<>();
+    /** When each laptop last answered. The monitor shows it, so a silent link cannot pass for a working one. */
+    private final Map<String, Long> lastContact = new ConcurrentHashMap<>();
+    private String monitorText;
+    private boolean destroyed;
+    private PowerManager.WakeLock awake;
+    private ConnectivityManager.NetworkCallback networkWatcher;
 
     static boolean allowed(Context context) {
         return Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
@@ -93,36 +113,131 @@ public final class UacAlerts extends Service {
         DeviceAuth.init(this);
         List<AppSettings.Laptop> paired = AppSettings.laptops();
         paired.removeIf(laptop -> !DeviceAuth.paired(laptop.address));
+        updateChannels();
         if (!allowed(this) || paired.isEmpty()) {
+            // The checkup alarm can outlive the permission, and Android crashes a service that starts without this.
+            startForeground(MONITOR_ID, monitorNotification());
             stopSelf(startId);
             return START_NOT_STICKY;
         }
-        updateChannels();
-        Context strings = AppSettings.localizedContext(this);
-        Intent settings = new Intent(this, MainActivity.class);
-        PendingIntent openApp = PendingIntent.getActivity(this, MONITOR_ID, settings, PendingIntent.FLAG_IMMUTABLE);
-        startForeground(MONITOR_ID, new Notification.Builder(this, MONITOR_CHANNEL)
-            .setSmallIcon(android.R.drawable.ic_lock_idle_lock).setContentTitle(strings.getString(R.string.laptop_alert_monitor))
-            .setContentIntent(openApp).setOngoing(true).setOnlyAlertOnce(true).build());
         Set<String> addresses = new HashSet<>();
         for (AppSettings.Laptop laptop : paired) addresses.add(laptop.address);
+        synchronized (this) {
+            lastContact.keySet().retainAll(addresses);
+            monitorText = monitorText();
+            startForeground(MONITOR_ID, monitorNotification());
+        }
+        scheduleCheckup();
+        watchNetwork();
         Set<String> uacAddresses = enabledAddresses();
         uacAddresses.retainAll(addresses);
+        stayAwake(!uacAddresses.isEmpty());
         polls.entrySet().removeIf(entry -> {
-            if (uacAddresses.contains(entry.getKey())) return false;
+            if (uacAddresses.contains(entry.getKey()) && entry.getValue().running()) return false;
             entry.getValue().close();
             return true;
         });
         tailnet.entrySet().removeIf(entry -> {
-            if (addresses.contains(entry.getKey())) return false;
+            if (addresses.contains(entry.getKey()) && entry.getValue().running()) return false;
             entry.getValue().close();
             return true;
         });
         for (String address : addresses) {
             if (uacAddresses.contains(address)) polls.computeIfAbsent(address, UacPoll::new);
-            tailnet.computeIfAbsent(address, value -> new TailnetAlerts(this, value));
+            tailnet.computeIfAbsent(address, value -> new TailnetAlerts(this, value, () -> laptopAnswered(value)));
         }
         return START_STICKY;
+    }
+
+    /** Android 14 lets the owner swipe this away. The laptop is still being watched, so it comes straight back. */
+    private Notification monitorNotification() {
+        Context strings = AppSettings.localizedContext(this);
+        PendingIntent openApp = PendingIntent.getActivity(this, MONITOR_ID, new Intent(this, MainActivity.class),
+            PendingIntent.FLAG_IMMUTABLE);
+        return new Notification.Builder(this, MONITOR_CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_lock).setContentTitle(strings.getString(R.string.laptop_alert_monitor))
+            .setContentText(monitorText).setContentIntent(openApp).setDeleteIntent(restart(this))
+            .setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false).build();
+    }
+
+    private static PendingIntent restart(Context context) {
+        return PendingIntent.getForegroundService(context, MONITOR_ID, new Intent(context, UacAlerts.class),
+            PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    /** Describes the laptop that has been silent the longest. */
+    private String monitorText() {
+        Context strings = AppSettings.localizedContext(this);
+        AppSettings.Laptop quietest = null;
+        long oldest = Long.MAX_VALUE;
+        for (AppSettings.Laptop laptop : AppSettings.laptops()) {
+            if (!DeviceAuth.paired(laptop.address)) continue;
+            long contact = lastContact.getOrDefault(laptop.address, 0L);
+            if (contact >= oldest) continue;
+            oldest = contact;
+            quietest = laptop;
+        }
+        if (quietest == null) return "";
+        String name = BidiFormatter.getInstance(strings.getResources().getConfiguration().getLocales().get(0))
+            .unicodeWrap(quietest.name);
+        if (oldest == 0) return strings.getString(R.string.laptop_alert_connecting, name);
+        String time = DateFormat.getTimeFormat(strings).format(new Date(oldest));
+        return strings.getString(System.currentTimeMillis() - oldest < SILENT_AFTER_MS
+            ? R.string.laptop_alert_connected : R.string.laptop_alert_silent, name, time);
+    }
+
+    private void laptopAnswered(String address) {
+        lastContact.put(address, System.currentTimeMillis());
+        refreshMonitor();
+    }
+
+    private synchronized void refreshMonitor() {
+        if (destroyed) return;
+        String text = monitorText();
+        if (text.equals(monitorText)) return;
+        monitorText = text;
+        getSystemService(NotificationManager.class).notify(MONITOR_ID, monitorNotification());
+    }
+
+    private void scheduleCheckup() {
+        getSystemService(AlarmManager.class).setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP,
+            SystemClock.elapsedRealtime() + CHECKUP_MS, restart(this));
+    }
+
+    /** A Windows prompt closes after two minutes, so a sleeping phone must still hear about it. */
+    private void stayAwake(boolean needed) {
+        if (awake == null) {
+            awake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PrivateRemoteControl:alerts");
+            awake.setReferenceCounted(false);
+        }
+        if (needed) awake.acquire();
+        else awake.release();
+    }
+
+    /** Moving between Wi-Fi and mobile data leaves the open request waiting on a dead connection. Start a new one. */
+    private void watchNetwork() {
+        if (networkWatcher != null) return;
+        networkWatcher = new ConnectivityManager.NetworkCallback() {
+            private Network current;
+
+            @Override public void onAvailable(Network network) {
+                boolean changed = current != null && !current.equals(network);
+                current = network;
+                if (changed) reconnect();
+            }
+        };
+        getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(networkWatcher,
+            new Handler(getMainLooper()));
+    }
+
+    private void reconnect() {
+        List<HttpURLConnection> open = new ArrayList<>();
+        for (UacPoll poll : polls.values()) {
+            HttpURLConnection request = poll.connection;
+            if (request != null) open.add(request);
+        }
+        // Closing a TLS connection may write to the network, which Android refuses on the main thread.
+        new Thread(() -> open.forEach(HttpURLConnection::disconnect), "uac-reconnect").start();
     }
 
     private void updateChannels() {
@@ -151,6 +266,8 @@ public final class UacAlerts extends Service {
             worker.start();
         }
 
+        boolean running() { return worker.isAlive(); }
+
         private void poll() {
             String cursor = "";
             while (!closed && allowed(UacAlerts.this) && enabled(remote.base) && DeviceAuth.paired(remote.base)) {
@@ -160,7 +277,9 @@ public final class UacAlerts extends Service {
                     request = remote.connection("GET", ALERT_ROUTE + "?after=" + Uri.encode(cursor));
                     connection = request;
                     if (closed) return;
-                    if (request.getResponseCode() == 403) {
+                    int status = request.getResponseCode();
+                    laptopAnswered(remote.base);
+                    if (status == 403) {
                         showAlerts(new JSONArray());
                         cursor = "";
                         retry = 20_000L;
@@ -174,6 +293,7 @@ public final class UacAlerts extends Service {
                     }
                 } catch (Exception error) {
                     retry = 5000L;
+                    refreshMonitor();
                 } finally {
                     connection = null;
                     if (request != null) request.disconnect();
@@ -434,6 +554,10 @@ public final class UacAlerts extends Service {
     }
 
     @Override public void onDestroy() {
+        synchronized (this) { destroyed = true; }
+        getSystemService(AlarmManager.class).cancel(restart(this));
+        if (networkWatcher != null) getSystemService(ConnectivityManager.class).unregisterNetworkCallback(networkWatcher);
+        if (awake != null) awake.release();
         for (UacPoll poll : polls.values()) poll.close();
         for (TailnetAlerts poll : tailnet.values()) poll.close();
         super.onDestroy();

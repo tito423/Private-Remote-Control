@@ -18,7 +18,9 @@ public final class UacAlertProbe extends Instrumentation {
     private static final int ALERT_ID = 6742;
     private final StringBuilder report = new StringBuilder();
     private NotificationManager notifications;
+    private static final int MONITOR_ID = 6741;
     private Object poll;
+    private Service service;
     private Method showAlerts;
     private boolean failed;
 
@@ -33,6 +35,8 @@ public final class UacAlertProbe extends Instrumentation {
             check("a locked laptop shows an alert without buttons", this::lockedLaptop);
             check("the alert closes with the prompt", this::closesWithPrompt);
             check("alerts come back after the phone restarts", this::comesBackAfterRestart);
+            check("a swiped-away monitor comes back", this::monitorComesBack);
+            check("the monitor says when the laptop went silent", this::monitorTellsTheTruth);
         } catch (Throwable error) {
             failed = true;
             report.append(android.util.Log.getStackTraceString(error));
@@ -54,7 +58,7 @@ public final class UacAlertProbe extends Instrumentation {
             init.invoke(null, app);
         }
         Class<?> type = loader.loadClass("app.privateserver.mobile.UacAlerts");
-        Service service = (Service) type.getConstructor().newInstance();
+        service = (Service) type.getConstructor().newInstance();
         Method attach = ContextWrapper.class.getDeclaredMethod("attachBaseContext", Context.class);
         attach.setAccessible(true);
         attach.invoke(service, app);
@@ -135,6 +139,50 @@ public final class UacAlertProbe extends Instrumentation {
         receiver.onReceive(app, restarted);
         SystemClock.sleep(2000);
         require(monitoring(), "the monitor did not start by itself");
+    }
+
+    private void monitorComesBack() throws Exception {
+        Notification monitor = monitor();
+        require(monitor.deleteIntent != null, "swiping the monitor away must be noticed");
+        require((monitor.flags & Notification.FLAG_ONGOING_EVENT) != 0, "the monitor must be ongoing");
+        monitor.deleteIntent.send();
+        SystemClock.sleep(1500);
+        require(monitoring(), "the monitor must survive being swiped away");
+        monitor();
+    }
+
+    private void monitorTellsTheTruth() throws Exception {
+        Method answered = service.getClass().getDeclaredMethod("laptopAnswered", String.class);
+        answered.setAccessible(true);
+        answered.invoke(service, LAPTOP);
+        String connected = monitorText();
+        Field contacts = service.getClass().getDeclaredField("lastContact");
+        contacts.setAccessible(true);
+        @SuppressWarnings("unchecked") Map<String, Long> last = (Map<String, Long>) contacts.get(service);
+        last.put(LAPTOP, System.currentTimeMillis() - 5 * 60_000);
+        Method refresh = service.getClass().getDeclaredMethod("refreshMonitor");
+        refresh.setAccessible(true);
+        refresh.invoke(service);
+        String silent = monitorText();
+        report.append("connected: ").append(connected).append("\nsilent: ").append(silent).append('\n');
+        require(connected.contains("Probe laptop") && silent.contains("Probe laptop"), "the monitor must name the laptop");
+        require(!connected.equals(silent), "a silent laptop must not look connected");
+    }
+
+    private Notification monitor() {
+        // Android may hold a new foreground notification back for ten seconds.
+        for (int wait = 0; wait < 60; wait++) {
+            for (StatusBarNotification shown : notifications.getActiveNotifications()) {
+                if (shown.getId() == MONITOR_ID) return shown.getNotification();
+            }
+            SystemClock.sleep(200);
+        }
+        throw new AssertionError("the monitor is not shown");
+    }
+
+    private String monitorText() {
+        SystemClock.sleep(500);
+        return String.valueOf(monitor().extras.getCharSequence(Notification.EXTRA_TEXT));
     }
 
     private boolean monitoring() {

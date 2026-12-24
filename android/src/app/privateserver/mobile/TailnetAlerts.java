@@ -33,13 +33,15 @@ final class TailnetAlerts {
     private static final int ALERT_ID = 6751, RESULT_ID = 6752;
     private final Context context;
     private final Remote remote;
+    private final Runnable answered;
     private final Thread worker;
     private final Set<String> shown = new HashSet<>();
     private volatile boolean closed;
     private volatile HttpURLConnection connection;
 
-    TailnetAlerts(Context context, String address) {
+    TailnetAlerts(Context context, String address, Runnable answered) {
         this.context = context;
+        this.answered = answered;
         remote = new Remote(address);
         worker = new Thread(this::poll, "tailnet-alerts");
         worker.start();
@@ -50,6 +52,8 @@ final class TailnetAlerts {
             CHANNEL, strings.getString(R.string.tailnet_alert_channel), NotificationManager.IMPORTANCE_HIGH));
     }
 
+    boolean running() { return worker.isAlive(); }
+
     private void poll() {
         while (!closed && UacAlerts.allowed(context) && DeviceAuth.paired(remote.base)) {
             HttpURLConnection request = null;
@@ -59,6 +63,7 @@ final class TailnetAlerts {
                 connection = request;
                 if (closed) return;
                 int status = request.getResponseCode();
+                answered.run();
                 if (status == 403 || status == 404) {
                     show(new JSONArray());
                     delay = 30_000;

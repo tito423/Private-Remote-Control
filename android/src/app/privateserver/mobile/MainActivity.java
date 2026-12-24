@@ -678,6 +678,7 @@ public final class MainActivity extends LocalizedActivity {
                 : DeviceAuth.paired(address) ? R.string.paired_with_device_key : R.string.not_paired_with_device_key;
             full(content, text(getString(state), 13, MUTED, false), -2);
         }
+        if (trustedPhone && UacAlerts.enabled(address) && UacAlerts.allowed(this)) backgroundWarning();
         space(content, 10);
         FrameLayout hero = new FrameLayout(this);
         hero.addView(new Hero(this),new FrameLayout.LayoutParams(-1,-1));
@@ -1605,6 +1606,19 @@ public final class MainActivity extends LocalizedActivity {
         LinearLayout banner = column(); pad(banner,13,11); banner.setBackground(shape(this,SURFACE,16,LINE));
         full(banner,text(message,15,INK,false),-2);
         space(banner,9); full(banner,action(null,button,false,tap),48); full(content,banner,-2);
+    }
+
+    /** Without these the phone silences laptop alerts soon after the owner leaves the app. */
+    private void backgroundWarning() {
+        if (!BackgroundAccess.allowed(this)) {
+            space(content, 10);
+            message(getString(R.string.background_battery_hint), getString(R.string.background_battery_allow),
+                () -> BackgroundAccess.ask(this));
+        } else if (BackgroundAccess.needsLaunchReview()) {
+            space(content, 10);
+            message(getString(R.string.background_launch_hint), getString(R.string.background_launch_open),
+                () -> BackgroundAccess.openLaunchList(this));
+        }
     }
 
     private AlertDialog settingsDialog;
