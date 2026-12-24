@@ -290,6 +290,8 @@ internal static class Program
     {
         // Use a test server with its own TLS implementation so a failure to set up
         // the Windows server credential cannot be mistaken for client validation.
+        // TLS runs over the process's pipes, never a socket: with a loopback HTTPS server, Avast's
+        // service died as these tests ended (eight times by 2026-12-24) and took the laptop's DNS down.
         var startInfo = new ProcessStartInfo("node.exe")
         {
             UseShellExecute = false,
@@ -299,30 +301,28 @@ internal static class Program
         };
         startInfo.ArgumentList.Add("-e");
         startInfo.ArgumentList.Add("""
-            const https = require('node:https');
-            let input = '';
-            process.stdin.setEncoding('utf8');
-            process.stdin.on('data', chunk => { input += chunk; });
-            process.stdin.on('end', () => {
-              const server = https.createServer(JSON.parse(input), (_, reply) => reply.end('{}'));
-              server.listen(0, '127.0.0.1', () => console.log(server.address().port));
-            });
+            const { Duplex } = require('node:stream');
+            const { TLSSocket } = require('node:tls');
+            const { cert, key } = JSON.parse(process.env.PRC_TLS_FIXTURE);
+            const pipes = Duplex.from({ readable: process.stdin, writable: process.stdout });
+            const server = new TLSSocket(pipes, { isServer: true, cert, key });
+            server.on('error', () => {});
+            server.once('data', () => server.end('HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}'));
             """);
         using var key = cert.GetECDsaPrivateKey() ?? throw new InvalidOperationException("Missing TLS test key.");
+        startInfo.Environment["PRC_TLS_FIXTURE"] = JsonSerializer.Serialize(new
+        {
+            cert = cert.ExportCertificatePem(),
+            key = key.ExportPkcs8PrivateKeyPem(),
+        });
         using var process = Process.Start(startInfo) ?? throw new InvalidOperationException("Could not start TLS fixture.");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         try
         {
-            await process.StandardInput.WriteAsync(JsonSerializer.Serialize(new
-            {
-                cert = cert.ExportCertificatePem(),
-                key = key.ExportPkcs8PrivateKeyPem(),
-            }));
-            process.StandardInput.Close();
-            var ready = await process.StandardOutput.ReadLineAsync(timeout.Token);
-            if (!int.TryParse(ready, out int port)) throw new InvalidOperationException("TLS fixture did not listen.");
             using var id = DeviceIdentity.OpenOrCreate(ephemeral: true);
-            using var client = new PinnedTlsClient(id, connectHost, port, requireTailnetHost: false);
+            using var client = new PinnedTlsClient(id, connectHost, requireTailnetHost: false,
+                connectTransport: (_, _) => ValueTask.FromResult<Stream>(new PipeStream(
+                    process.StandardOutput.BaseStream, process.StandardInput.BaseStream)));
             try
             {
                 await client.RequestChallengeAsync(timeout.Token);
@@ -339,6 +339,28 @@ internal static class Program
             if (!process.HasExited) process.Kill();
             await process.WaitForExitAsync();
         }
+    }
+
+    /// <summary>Joins a process's output and input into the one two-way stream TLS needs.</summary>
+    private sealed class PipeStream(Stream input, Stream output) : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanWrite => true;
+        public override bool CanSeek => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override int Read(byte[] buffer, int offset, int count) => input.Read(buffer, offset, count);
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default) => input.ReadAsync(buffer, ct);
+        public override void Write(byte[] buffer, int offset, int count) => output.Write(buffer, offset, count);
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default)
+        {
+            await output.WriteAsync(buffer, ct);
+            await output.FlushAsync(ct);
+        }
+        public override void Flush() => output.Flush();
+        public override Task FlushAsync(CancellationToken ct) => output.FlushAsync(ct);
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
     }
 
     private static bool HasInner<T>(Exception? ex) where T : Exception

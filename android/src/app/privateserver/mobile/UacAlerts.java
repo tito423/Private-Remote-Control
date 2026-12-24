@@ -135,8 +135,11 @@ public final class UacAlerts extends Service {
         TailnetAlerts.createChannel(this, strings);
     }
 
+    /** What the owner's alert offers so far. Each step only adds to the one before. */
+    private enum Stage { OPEN_ONLY, BUTTONS, PICTURE }
+
     private final class UacPoll {
-        private final Map<String, Boolean> shown = new HashMap<>();
+        private final Map<String, Stage> shown = new HashMap<>();
         private final Remote remote;
         private final Thread worker;
         private volatile boolean closed;
@@ -190,24 +193,17 @@ public final class UacAlerts extends Service {
                 String id = prompt.optString("id");
                 if (!validId(id)) continue;
                 active.add(id);
-                boolean hasImage = (ALERT_ROUTE + "/image?id=" + id).equals(prompt.optString("image"));
-                synchronized (this) {
-                    if (closed) return;
-                    if (Boolean.valueOf(hasImage).equals(shown.get(id))) continue;
-                }
-                Bitmap image = null;
-                if (hasImage) {
-                    try {
-                        byte[] data = remote.desktopBytes("GET", "uac-alerts/image?id=" + id, null, 150 * 1024);
-                        image = BitmapFactory.decodeByteArray(data, 0, data.length);
-                    } catch (Exception unavailable) {
-                        Log.d("PrivateRemoteControl", "UAC notification image unavailable.");
-                    }
-                }
-                synchronized (this) {
-                    if (closed) return;
-                    showPrompt(remote.base, id, prompt, image);
-                    shown.put(id, image != null);
+                // The laptop lists a picture only once it has found the prompt's Yes and No buttons.
+                boolean answerable = (ALERT_ROUTE + "/image?id=" + id).equals(prompt.optString("image"));
+                advance(id, prompt, answerable ? Stage.BUTTONS : Stage.OPEN_ONLY, null);
+                if (!answerable || stage(id) == Stage.PICTURE) continue;
+                // The buttons are already up; a slow or failed picture must not hold them back.
+                try {
+                    byte[] data = remote.desktopBytes("GET", "uac-alerts/image?id=" + id, null, 150 * 1024);
+                    Bitmap image = BitmapFactory.decodeByteArray(data, 0, data.length);
+                    if (image != null) advance(id, prompt, Stage.PICTURE, image);
+                } catch (Exception unavailable) {
+                    Log.d("PrivateRemoteControl", "UAC notification image unavailable.");
                 }
             }
             synchronized (this) {
@@ -219,6 +215,16 @@ public final class UacAlerts extends Service {
                     return true;
                 });
             }
+        }
+
+        private synchronized Stage stage(String id) { return shown.get(id); }
+
+        private synchronized void advance(String id, JSONObject prompt, Stage next, Bitmap image) {
+            Stage current = shown.get(id);
+            if (closed || (current != null && next.compareTo(current) <= 0)) return;
+            // Pop up for a new prompt, and again when a button-less alert gains its buttons. A picture is a quiet update.
+            showPrompt(remote.base, id, prompt, next, image, next != Stage.PICTURE);
+            shown.put(id, next);
         }
 
         synchronized void close() {
@@ -239,7 +245,7 @@ public final class UacAlerts extends Service {
 
     private static String tag(String address, String id) { return address + "/" + id; }
 
-    private void showPrompt(String address, String id, JSONObject prompt, Bitmap image) {
+    private void showPrompt(String address, String id, JSONObject prompt, Stage stage, Bitmap image, boolean popUp) {
         Intent desktop = new Intent(this, DesktopActivity.class)
             .setData(actionUri("uac", address, id, "open"))
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -254,14 +260,15 @@ public final class UacAlerts extends Service {
             .setSmallIcon(android.R.drawable.ic_lock_idle_lock).setContentTitle(title)
             .setContentText(strings.getString(R.string.uac_alert_open))
             .setContentIntent(open).setCategory(Notification.CATEGORY_EVENT)
-            .setVisibility(Notification.VISIBILITY_PRIVATE).setAutoCancel(true).setOnlyAlertOnce(true);
-        if (image != null) {
+            .setVisibility(Notification.VISIBILITY_PRIVATE).setAutoCancel(true).setOnlyAlertOnce(!popUp);
+        if (stage != Stage.OPEN_ONLY) {
             String program = direction.unicodeWrap(label(prompt, "program", strings, R.string.uac_alert_unknown_program));
             String publisher = direction.unicodeWrap(label(prompt, "publisher", strings, R.string.uac_alert_unknown_publisher));
             String text = strings.getString(R.string.uac_alert_details, program, publisher);
             Notification.Action no = action(strings, address, id, false);
             detail.setContentText(text)
-                .setStyle(new Notification.BigPictureStyle().bigPicture(image).setSummaryText(text))
+                .setStyle(image == null ? new Notification.BigTextStyle().bigText(text)
+                    : new Notification.BigPictureStyle().bigPicture(image).setSummaryText(text))
                 .addAction(action(strings, address, id, true)).addAction(no)
                 .setPublicVersion(new Notification.Builder(this, ALERT_CHANNEL)
                     .setSmallIcon(android.R.drawable.ic_lock_idle_lock).setContentTitle(title)

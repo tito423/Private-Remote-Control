@@ -65,7 +65,8 @@ public sealed partial class PinnedTlsClient : IDisposable
         string pinnedServerFingerprint = "",
         bool requireTailnetHost = true,
         SslProtocols sslProtocols = SslProtocols.Tls13,
-        string pinnedCertificateKey = "")
+        string pinnedCertificateKey = "",
+        Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>>? connectTransport = null)
     {
         _identity = identity;
         DeviceId = deviceId;
@@ -93,6 +94,9 @@ public sealed partial class PinnedTlsClient : IDisposable
                 RemoteCertificateValidationCallback = ValidateServerCertificate,
             },
         };
+        // Only the byte transport is replaceable. TLS and certificate validation always run on top of it.
+        if (connectTransport is not null)
+            _handler.ConnectCallback = connectTransport;
 
         _http = new HttpClient(_handler, disposeHandler: false)
         {

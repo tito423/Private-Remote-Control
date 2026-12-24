@@ -210,10 +210,10 @@
     "semantic_hash": "32a1afd31806be5c152db00207ebdc34"
   },
   "android/src/app/privateserver/mobile/UacAlerts.java": {
-    "mtime": 1796144523.5859022,
-    "seen": 1796230943.9157689,
-    "ast_hash": "0fda28eb62abd19edd50a53bea44099e",
-    "semantic_hash": "0fda28eb62abd19edd50a53bea44099e"
+    "mtime": 1798063616.922862,
+    "seen": 1798100976.3940437,
+    "ast_hash": "273868010576eab6217e40dd81878cbc",
+    "semantic_hash": ""
   },
   "android/src/com/freerdp/freerdpcore/services/LibFreeRDP.java": {
     "mtime": 1796144523.588343,
@@ -673,9 +673,9 @@
     "semantic_hash": "caa6adb82b77265b78a9c3a0aef4a470"
   },
   "windows-app/PrivateServer.App/PrivateServer.App.csproj": {
-    "mtime": 1798055409.2812757,
-    "seen": 1798056746.5324373,
-    "ast_hash": "00775b40b2988b7876c40756b806d54c",
+    "mtime": 1798063616.9243686,
+    "seen": 1798100976.3940437,
+    "ast_hash": "bea6cf3a1a499725b57d5d2e3bd9b422",
     "semantic_hash": ""
   },
   "windows-app/PrivateServer.App/StopBarWindow.xaml": {
@@ -765,10 +765,10 @@
     "semantic_hash": "a895b342c99af3b004312aa92213ad71"
   },
   "windows-app/PrivateServer.Core/PinnedTlsClient.cs": {
-    "mtime": 1796144523.7662096,
-    "seen": 1796230943.985483,
-    "ast_hash": "991d6103880c6a2cd2704bd5829c9c8a",
-    "semantic_hash": "991d6103880c6a2cd2704bd5829c9c8a"
+    "mtime": 1798063616.919846,
+    "seen": 1798100976.3940437,
+    "ast_hash": "74113bf554dc3313ef958c0b543dedc8",
+    "semantic_hash": ""
   },
   "windows-app/PrivateServer.Core/PrivateServer.Core.csproj": {
     "mtime": 1796144523.7682123,
@@ -807,10 +807,10 @@
     "semantic_hash": "6a479cc4ea7ad715cad49154935e56c5"
   },
   "windows-app/PrivateServer.Tests/Program.cs": {
-    "mtime": 1796144523.7783563,
-    "seen": 1796230943.990926,
-    "ast_hash": "4fc0ab06eeb53113567aa73aa03aa700",
-    "semantic_hash": "4fc0ab06eeb53113567aa73aa03aa700"
+    "mtime": 1798063616.9218564,
+    "seen": 1798100976.3940437,
+    "ast_hash": "91adbc60f421156a7620b7668037b273",
+    "semantic_hash": ""
   },
   "windows-app/build-portable.ps1": {
     "mtime": 1796144523.7793531,
@@ -1017,15 +1017,21 @@
     "semantic_hash": ""
   },
   "test/android-gestures/GestureProbe.java": {
-    "mtime": 1798055929.8491857,
-    "seen": 1798056746.5324373,
-    "ast_hash": "ff9f4d818d11b3c02f80628558b3d512",
+    "mtime": 1798065014.7239113,
+    "seen": 1798100976.3940437,
+    "ast_hash": "1c9ceb91bd1c46c947f839ec5f783f40",
     "semantic_hash": ""
   },
-  "test/android-gestures/run-gesture-probe.ps1": {
-    "mtime": 1798055867.198677,
-    "seen": 1798056746.5324373,
-    "ast_hash": "9d0599f469e70412b2c7f8da317cc435",
+  "test/android-uac-alerts/UacAlertProbe.java": {
+    "mtime": 1798063704.6863565,
+    "seen": 1798100976.3940437,
+    "ast_hash": "afe579141d1546ce1b3a6e5787c3bded",
+    "semantic_hash": ""
+  },
+  "test/run-android-probe.ps1": {
+    "mtime": 1798064176.5199604,
+    "seen": 1798100976.3940437,
+    "ast_hash": "9c3f5a6f81310c02127e21b0e14c16ff",
     "semantic_hash": ""
   }
 }

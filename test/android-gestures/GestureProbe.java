@@ -12,7 +12,7 @@ import org.json.JSONObject;
 
 /**
  * Feeds touches to the app's own remote-screen view and reads the input it would send to Windows.
- * No server is involved. Run it with run-gesture-probe.ps1.
+ * No server is involved. Run it with run-android-probe.ps1.
  */
 public final class GestureProbe extends Instrumentation {
     private Activity host;
@@ -205,10 +205,13 @@ public final class GestureProbe extends Instrumentation {
         reset("TOUCH", 1);
         quickSwipe(x, y, 0, -120 * dip);
         events();
+        // Wheel steps are whole numbers, too coarse to show the decay, so compare the speed itself.
         SystemClock.sleep(130);
-        int early = wheelDistance(events());
+        float early = Math.abs((float) value("flingY"));
+        require(wheelDistance(events()) > 0, "fling scrolls after release");
         SystemClock.sleep(130);
-        int late = wheelDistance(events());
+        float late = Math.abs((float) value("flingY"));
+        require(wheelDistance(events()) > 0, "fling keeps scrolling");
         require(early > late && late > 0, "fling decays: " + early + " then " + late);
         begin(x, y);
         events();
