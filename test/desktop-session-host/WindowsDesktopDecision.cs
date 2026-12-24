@@ -3,8 +3,31 @@ using System.Threading.Tasks;
 
 internal static class WindowsDesktopDecision
 {
+    private static void StopBarFolds()
+    {
+        var start = new DateTime(2026, 1, 1);
+        var bar = new StopBarFold(start);
+        Bar(bar, start, 4.9, false, true, "stays open at the start");
+        Bar(bar, start, 5, false, false, "folds after the start");
+        Bar(bar, start, 6, true, false, "a passing pointer does not open it");
+        Bar(bar, start, 6.2, false, false, "the pointer left");
+        Bar(bar, start, 7, true, false, "a new hover starts from zero");
+        Bar(bar, start, 7.4, true, true, "a resting pointer opens it");
+        Bar(bar, start, 20, true, true, "stays open under the pointer");
+        Bar(bar, start, 21.4, false, true, "stays a moment after the pointer leaves");
+        Bar(bar, start, 21.5, false, false, "folds again");
+        bar.Restart(start.AddSeconds(30));
+        Bar(bar, start, 34, false, true, "a new session shows it again");
+    }
+
+    private static void Bar(StopBarFold bar, DateTime start, double seconds, bool pointerOver, bool open, string what)
+    {
+        if (bar.Update(pointerOver, start.AddSeconds(seconds)) != open) throw new Exception("Stop bar: " + what);
+    }
+
     private static void Main()
     {
+        StopBarFolds();
         Expect(SessionService.ConsoleLocked, "Default", true);
         Expect(SessionService.ConsoleLocked, "Winlogon", true);
         Expect(SessionService.ConsoleUnlocked, "Winlogon", true);

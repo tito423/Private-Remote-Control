@@ -54,8 +54,8 @@
     "semantic_hash": "67946af3099bfe3e0c83c1ae9853ef5e"
   },
   "android/src/app/privateserver/mobile/DesktopActivity.java": {
-    "mtime": 1798109936.3508644,
-    "seen": 1798111431.2142413,
+    "mtime": 1798116194.39944,
+    "seen": 1798116211.119439,
     "ast_hash": "1e75b4b49901f8bdd7d08b0e0340a926",
     "semantic_hash": ""
   },
@@ -96,14 +96,14 @@
     "semantic_hash": "f78b19a1cc1689164e723e5fe7080b6c"
   },
   "android/src/app/privateserver/mobile/LocalizedActivity.java": {
-    "mtime": 1798109892.3197877,
-    "seen": 1798111431.2142413,
-    "ast_hash": "33cf8a0c9f20937d5d9fa9264e921983",
+    "mtime": 1798116194.4014394,
+    "seen": 1798116211.119439,
+    "ast_hash": "3f3e1883326548fd1bd193778728853b",
     "semantic_hash": ""
   },
   "android/src/app/privateserver/mobile/MainActivity.java": {
-    "mtime": 1798114203.004708,
-    "seen": 1798114572.9644585,
+    "mtime": 1798116194.4039493,
+    "seen": 1798116211.119439,
     "ast_hash": "8962f97ba1adfea2212cc3d90c4c0266",
     "semantic_hash": ""
   },
@@ -150,8 +150,8 @@
     "semantic_hash": "ef4d41b86cb81c1b4778c687b8bfe245"
   },
   "android/src/app/privateserver/mobile/PhoneHostSettingsActivity.java": {
-    "mtime": 1798109936.34579,
-    "seen": 1798111431.2153454,
+    "mtime": 1798116194.4072044,
+    "seen": 1798116211.119439,
     "ast_hash": "c246b0a428c8620626577d7632df9391",
     "semantic_hash": ""
   },
@@ -210,8 +210,8 @@
     "semantic_hash": "32a1afd31806be5c152db00207ebdc34"
   },
   "android/src/app/privateserver/mobile/UacAlerts.java": {
-    "mtime": 1798109811.161687,
-    "seen": 1798111431.2153454,
+    "mtime": 1798116194.4102104,
+    "seen": 1798116211.119439,
     "ast_hash": "e55b05963f3bd24f5947c72aea7b5d5c",
     "semantic_hash": ""
   },
@@ -247,9 +247,9 @@
     "semantic_hash": "9d62fc2c4b1ce4b12926d4471373fd46"
   },
   "desktop/DesktopHost.cs": {
-    "mtime": 1798109811.1566286,
-    "seen": 1798111431.2153454,
-    "ast_hash": "68d0ef5ab6b3f71084d1810f4ec5fbb8",
+    "mtime": 1798117191.8370624,
+    "seen": 1798117224.2215326,
+    "ast_hash": "bdfe74c4265fcb13053eec2739ba2847",
     "semantic_hash": ""
   },
   "desktop/DesktopPower.cs": {
@@ -265,20 +265,20 @@
     "semantic_hash": "4aca278b46106c47d64a379ef994a917"
   },
   "desktop/SessionService.cs": {
-    "mtime": 1798109811.1576385,
-    "seen": 1798111431.2153454,
+    "mtime": 1798116194.416267,
+    "seen": 1798116211.119439,
     "ast_hash": "789ee477747a6ab00f951ab88f4de45f",
     "semantic_hash": ""
   },
   "desktop/UacMonitor.cs": {
-    "mtime": 1798109775.4838297,
-    "seen": 1798111431.2153454,
+    "mtime": 1798116194.4182665,
+    "seen": 1798116211.119439,
     "ast_hash": "e75d4141f93bd9fe15cd305e61e1a0ec",
     "semantic_hash": ""
   },
   "desktop/UacPrompt.cs": {
-    "mtime": 1798109811.1597316,
-    "seen": 1798111431.2153454,
+    "mtime": 1798116194.4192677,
+    "seen": 1798116211.119439,
     "ast_hash": "d2dba55dc9c635b68cf194ce996512ce",
     "semantic_hash": ""
   },
@@ -289,14 +289,14 @@
     "semantic_hash": "157495753fbb113bcc42c60f5d9423b9"
   },
   "desktop/build.ps1": {
-    "mtime": 1796153466.9161701,
-    "seen": 1796230943.9249086,
-    "ast_hash": "8089ae973e0d9000c15a6d7d80d28772",
-    "semantic_hash": "8089ae973e0d9000c15a6d7d80d28772"
+    "mtime": 1798117088.1806276,
+    "seen": 1798117224.2215326,
+    "ast_hash": "ceb0bf0dd82a79f59c58d89c150e0108",
+    "semantic_hash": ""
   },
   "desktop/desktop.mjs": {
-    "mtime": 1798109995.0130978,
-    "seen": 1798111431.2153454,
+    "mtime": 1798116194.4227908,
+    "seen": 1798116211.119439,
     "ast_hash": "00997251e8975c268326730d9cf78458",
     "semantic_hash": ""
   },
@@ -367,8 +367,8 @@
     "semantic_hash": "95071e6c3d59fca3d026162f86ea8d2e"
   },
   "desktop/uac-alerts.mjs": {
-    "mtime": 1798109811.1606762,
-    "seen": 1798111431.2153454,
+    "mtime": 1798116194.423791,
+    "seen": 1798116211.119439,
     "ast_hash": "1988b951d1d084cc42629893cafac50f",
     "semantic_hash": ""
   },
@@ -415,8 +415,8 @@
     "semantic_hash": "fe914ea1ebbd5421341c3d76d8641f26"
   },
   "installer/Setup.ps1": {
-    "mtime": 1798114202.9979756,
-    "seen": 1798114572.9657948,
+    "mtime": 1798116194.472625,
+    "seen": 1798116211.119439,
     "ast_hash": "7a72a6811f00291b5da9129db6776c24",
     "semantic_hash": ""
   },
@@ -427,8 +427,8 @@
     "semantic_hash": "39dfa57fbcb166fffe2d0a7d48303ca3"
   },
   "installer/build-installer.ps1": {
-    "mtime": 1798114202.9989758,
-    "seen": 1798114572.9657948,
+    "mtime": 1798116194.473637,
+    "seen": 1798116211.119439,
     "ast_hash": "7ede435efa1bb99212c6fbcbd917f9ae",
     "semantic_hash": ""
   },
@@ -505,14 +505,14 @@
     "semantic_hash": "cbd2f76b28722db0961053625c96e156"
   },
   "scripts/setup.ps1": {
-    "mtime": 1798114202.995985,
-    "seen": 1798114572.9657948,
+    "mtime": 1798116194.476656,
+    "seen": 1798116211.120388,
     "ast_hash": "a7a7376811f407545d1505bffb08584e",
     "semantic_hash": ""
   },
   "server.mjs": {
-    "mtime": 1798109936.3549585,
-    "seen": 1798111431.2153454,
+    "mtime": 1798116194.4791644,
+    "seen": 1798116211.120388,
     "ast_hash": "70a314d7829681c166a402b64587939e",
     "semantic_hash": ""
   },
@@ -601,15 +601,15 @@
     "semantic_hash": "d519136ff562a8dc47ffc7fc7f2e24c5"
   },
   "test/desktop-session-host.test.mjs": {
-    "mtime": 1798109995.0140996,
-    "seen": 1798111431.2153454,
-    "ast_hash": "a1fcfda367285e792e60357ad274b4cd",
+    "mtime": 1798117088.1816387,
+    "seen": 1798117224.2215326,
+    "ast_hash": "0aa9bf74b8bd1d7fea0cd4eafedb2e36",
     "semantic_hash": ""
   },
   "test/desktop-session-host/WindowsDesktopDecision.cs": {
-    "mtime": 1798056015.303764,
-    "seen": 1798056746.5324373,
-    "ast_hash": "48913706f46a0db1edc82ab02eeb3f6b",
+    "mtime": 1798117119.1046255,
+    "seen": 1798117224.2215326,
+    "ast_hash": "e3901e12a93f8aedbe0b0457fadef7aa",
     "semantic_hash": ""
   },
   "test/phone-relay.test.mjs": {
@@ -625,8 +625,8 @@
     "semantic_hash": "b91831d5133b5cdd3b871e93e07d8179"
   },
   "test/security.test.mjs": {
-    "mtime": 1798110006.5225294,
-    "seen": 1798111431.2153454,
+    "mtime": 1798116194.498452,
+    "seen": 1798116211.120388,
     "ast_hash": "f7dd2ead06075abe1642e6341e56cf4f",
     "semantic_hash": ""
   },
@@ -673,22 +673,22 @@
     "semantic_hash": "caa6adb82b77265b78a9c3a0aef4a470"
   },
   "windows-app/PrivateServer.App/PrivateServer.App.csproj": {
-    "mtime": 1798110540.5063765,
-    "seen": 1798111431.2153454,
-    "ast_hash": "afeef50feadb5aea680e3b3ebd6b8f1d",
+    "mtime": 1798117119.1046255,
+    "seen": 1798117224.2215326,
+    "ast_hash": "d45043a6ecc4a9218f182d4df890865a",
     "semantic_hash": ""
   },
   "windows-app/PrivateServer.App/StopBarWindow.xaml": {
-    "mtime": 1796153466.913621,
-    "seen": 1796230943.9758005,
-    "ast_hash": "d6c6b65076fe98821637c3af96d0f89d",
-    "semantic_hash": "d6c6b65076fe98821637c3af96d0f89d"
+    "mtime": 1798117088.1882997,
+    "seen": 1798117224.2215326,
+    "ast_hash": "bea2c05338170dec7ca26f8fbea6063f",
+    "semantic_hash": ""
   },
   "windows-app/PrivateServer.App/StopBarWindow.xaml.cs": {
-    "mtime": 1796144523.7426927,
-    "seen": 1796230943.9770057,
-    "ast_hash": "776a9108ef92291859bc3be9c016c680",
-    "semantic_hash": "776a9108ef92291859bc3be9c016c680"
+    "mtime": 1798117088.1872756,
+    "seen": 1798117224.2215326,
+    "ast_hash": "34bcf2a34d0fdfa8af2b11a38de6a3df",
+    "semantic_hash": ""
   },
   "windows-app/PrivateServer.App/ViewerAudio.cs": {
     "mtime": 1796144523.7438147,
@@ -765,8 +765,8 @@
     "semantic_hash": "a895b342c99af3b004312aa92213ad71"
   },
   "windows-app/PrivateServer.Core/PinnedTlsClient.cs": {
-    "mtime": 1798063616.919846,
-    "seen": 1798100976.3940437,
+    "mtime": 1798116194.5024588,
+    "seen": 1798116211.120388,
     "ast_hash": "74113bf554dc3313ef958c0b543dedc8",
     "semantic_hash": ""
   },
@@ -807,8 +807,8 @@
     "semantic_hash": "6a479cc4ea7ad715cad49154935e56c5"
   },
   "windows-app/PrivateServer.Tests/Program.cs": {
-    "mtime": 1798063616.9218564,
-    "seen": 1798100976.3940437,
+    "mtime": 1798116194.5039678,
+    "seen": 1798116211.120388,
     "ast_hash": "91adbc60f421156a7620b7668037b273",
     "semantic_hash": ""
   },
@@ -825,14 +825,14 @@
     "semantic_hash": "70a0a9632ea63d1838b7a7989ac561b2"
   },
   "README.ar.md": {
-    "mtime": 1798114225.4670613,
-    "seen": 1798114572.9657948,
+    "mtime": 1798116194.384097,
+    "seen": 1798116211.120388,
     "ast_hash": "a5a1bb095fab22705813b87b93688d42",
     "semantic_hash": ""
   },
   "README.md": {
-    "mtime": 1798114225.4680617,
-    "seen": 1798114572.9657948,
+    "mtime": 1798116194.3861575,
+    "seen": 1798116211.120388,
     "ast_hash": "2143be26aa5db07db5eccd281f4ce7bc",
     "semantic_hash": ""
   },
@@ -855,8 +855,8 @@
     "semantic_hash": ""
   },
   "installer/README.txt": {
-    "mtime": 1798114203.000482,
-    "seen": 1798114572.9657948,
+    "mtime": 1798116194.470449,
+    "seen": 1798116211.120388,
     "ast_hash": "630202e0eb198e4d08ebdf2adbd602c8",
     "semantic_hash": ""
   },
@@ -1017,69 +1017,75 @@
     "semantic_hash": ""
   },
   "test/android-gestures/GestureProbe.java": {
-    "mtime": 1798065014.7239113,
-    "seen": 1798100976.3940437,
-    "ast_hash": "1c9ceb91bd1c46c947f839ec5f783f40",
+    "mtime": 1798116194.4852965,
+    "seen": 1798116211.120388,
+    "ast_hash": "fa39788202014655409812147cf66800",
     "semantic_hash": ""
   },
   "test/android-uac-alerts/UacAlertProbe.java": {
-    "mtime": 1798111084.8880877,
-    "seen": 1798111431.2153454,
-    "ast_hash": "85a03dbbfb02bf93fe09f1bc7c5e20de",
+    "mtime": 1798116194.4902966,
+    "seen": 1798116211.120388,
+    "ast_hash": "9ca4cfb7102a5d84fd308446b9f2bdcc",
     "semantic_hash": ""
   },
   "test/run-android-probe.ps1": {
-    "mtime": 1798110138.811707,
-    "seen": 1798111431.2153454,
-    "ast_hash": "fe119b41122fad2d58401761081ca1c5",
+    "mtime": 1798116194.4958088,
+    "seen": 1798116211.120388,
+    "ast_hash": "0f92fbd73d857d2dfd0f64f560750e5c",
     "semantic_hash": ""
   },
   "android/src/app/privateserver/mobile/AppLock.java": {
-    "mtime": 1798109892.314606,
-    "seen": 1798111431.2142413,
-    "ast_hash": "034fcfd75f8e6a9e3563d0a0d5aa1460",
+    "mtime": 1798116194.3931606,
+    "seen": 1798116211.119439,
+    "ast_hash": "46e3bb8d6a3ec286bd18685d81f9a654",
     "semantic_hash": ""
   },
   "android/src/app/privateserver/mobile/AppLockActivity.java": {
-    "mtime": 1798110540.5032241,
-    "seen": 1798111431.2142413,
-    "ast_hash": "ac8909aeb1be6fd351488a1cd47b5379",
+    "mtime": 1798116194.3951564,
+    "seen": 1798116211.119439,
+    "ast_hash": "3548c0151286840fd27629df7860418f",
     "semantic_hash": ""
   },
   "android/src/app/privateserver/mobile/BackgroundAccess.java": {
-    "mtime": 1798109892.3206618,
-    "seen": 1798111431.2142413,
-    "ast_hash": "b36299ac922a8b14c51c23d32542bb11",
+    "mtime": 1798116194.396158,
+    "seen": 1798116211.119439,
+    "ast_hash": "8dd8a231c29b63824a7eb6a183953b82",
     "semantic_hash": ""
   },
   "android/src/app/privateserver/mobile/PatternView.java": {
-    "mtime": 1798109892.3182397,
-    "seen": 1798111431.2142413,
-    "ast_hash": "4618f671e076afe816d8a88bfb99f463",
+    "mtime": 1798116194.4049528,
+    "seen": 1798116211.119439,
+    "ast_hash": "b5899187f819b3e9d5f6c822efebca6c",
     "semantic_hash": ""
   },
   "test/android-app-lock/AppLockProbe.java": {
-    "mtime": 1798110138.670474,
-    "seen": 1798111431.2153454,
-    "ast_hash": "d7a37bed7fd8c06b9d79eb7c8f760733",
+    "mtime": 1798116194.481843,
+    "seen": 1798116211.120388,
+    "ast_hash": "a594638722d6748edbe7213b6c4deecd",
     "semantic_hash": ""
   },
   "android/src/app/privateserver/mobile/TailscaleApp.java": {
-    "mtime": 1798114203.0016687,
-    "seen": 1798114572.9644585,
-    "ast_hash": "3aac45123bac49257d18bfd8df098611",
+    "mtime": 1798116194.40921,
+    "seen": 1798116211.119439,
+    "ast_hash": "9f6516b9407cef26f18e8aa823897b46",
     "semantic_hash": ""
   },
   "scripts/connect-tailscale.ps1": {
-    "mtime": 1798114202.992379,
-    "seen": 1798114572.9657948,
+    "mtime": 1798116194.4751418,
+    "seen": 1798116211.120388,
     "ast_hash": "ed699b0b6ab5fc898a400ebd2622b058",
     "semantic_hash": ""
   },
   "test/connect-tailscale.test.mjs": {
-    "mtime": 1798114238.017243,
-    "seen": 1798114572.9657948,
-    "ast_hash": "3ae332eb0bd3aa30fab284631be46ad7",
+    "mtime": 1798116194.4912965,
+    "seen": 1798116211.120388,
+    "ast_hash": "780156672fb126d889616f25b72e5d49",
+    "semantic_hash": ""
+  },
+  "desktop/StopBarFold.cs": {
+    "mtime": 1798117088.1795757,
+    "seen": 1798117224.2215326,
+    "ast_hash": "49aea6d3af33ea40dc56fc27edf51d56",
     "semantic_hash": ""
   }
 }

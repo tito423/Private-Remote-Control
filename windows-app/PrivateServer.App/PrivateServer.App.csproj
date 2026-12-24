@@ -10,7 +10,7 @@
     <LangVersion>latest</LangVersion>
     <AssemblyName>PrivateRemoteControl</AssemblyName>
     <RootNamespace>PrivateServer.App</RootNamespace>
-    <Version>2.2.0</Version>
+    <Version>2.2.1</Version>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <Product>Private Remote Control</Product>
     <AssemblyTitle>Private Remote Control</AssemblyTitle>
@@ -24,6 +24,10 @@
     <!-- Pinned exact official Microsoft WebView2 package -->
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3124.44" />
     <PackageReference Include="NAudio.WinMM" Version="[2.2.1]" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\desktop\StopBarFold.cs" Link="StopBarFold.cs" />
   </ItemGroup>
 
   <ItemGroup>

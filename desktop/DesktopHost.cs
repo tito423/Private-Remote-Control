@@ -511,10 +511,8 @@ internal static class DesktopHost
             }
             Rectangle currentBounds;
             lock (StateLock) currentBounds = bounds;
-            using (var banner = new Indicator(Stop, Native.SecureDesktopMode ? (Func<bool>)Native.InputAllowed : null))
+            using (var banner = new Indicator(currentBounds, Stop, Native.SecureDesktopMode ? (Func<bool>)Native.InputAllowed : null))
             {
-                banner.StartPosition = FormStartPosition.Manual;
-                banner.Location = new Point(currentBounds.Right - banner.Width - 15, currentBounds.Top + 10);
                 Native.MarkStopBar(banner.Handle);
                 Application.Run(banner);
             }
@@ -992,28 +990,48 @@ internal static class DesktopHost
 
     private sealed class Indicator : Form
     {
+        private static readonly Size OpenSize = new Size(298, 38), FoldedSize = new Size(72, 5);
+        private static readonly Color OpenColor = Color.FromArgb(29, 42, 34), FoldedColor = Color.FromArgb(216, 249, 154);
         private readonly System.Windows.Forms.Timer timer;
+        private readonly Rectangle screen;
+        private readonly StopBarFold fold = new StopBarFold(DateTime.UtcNow);
         protected override bool ShowWithoutActivation { get { return true; } }
         protected override CreateParams CreateParams
         {
             get { var value = base.CreateParams; value.ExStyle |= 0x08000000; return value; }
         }
-        internal Indicator(ManualResetEvent stop, Func<bool> desktopStillActive)
+        internal Indicator(Rectangle screen, ManualResetEvent stop, Func<bool> desktopStillActive)
         {
+            this.screen = screen;
+            StartPosition = FormStartPosition.Manual;
             TopMost = true;
             ShowInTaskbar = false;
             FormBorderStyle = FormBorderStyle.None;
-            ClientSize = new Size(298, 38);
-            BackColor = Color.FromArgb(29, 42, 34);
             ForeColor = Color.White;
-            var status = new Label { Text = "Private Remote Control • Remote control active", Left = 9, Top = 10, Width = 226, Height = 19 };
+            var status = new Label { Text = "Remote control active", Left = 9, Top = 8, Width = 220, Height = 24 };
             var cancel = new Button { Text = "Stop", Left = 233, Top = 4, Width = 59, Height = 29, FlatStyle = FlatStyle.Flat };
             cancel.Click += delegate { StopFromLaptop(); Close(); };
             Controls.Add(status);
             Controls.Add(cancel);
+            Lay(true);
             timer = new System.Windows.Forms.Timer { Interval = 200 };
-            timer.Tick += delegate { if (stop.WaitOne(0) || (desktopStillActive != null && !desktopStillActive())) Close(); };
+            timer.Tick += delegate
+            {
+                if (stop.WaitOne(0) || (desktopStillActive != null && !desktopStillActive())) { Close(); return; }
+                bool wasOpen = fold.Open;
+                bool open = fold.Update(Bounds.Contains(Cursor.Position), DateTime.UtcNow);
+                if (open != wasOpen) Lay(open);
+            };
             timer.Start();
+        }
+
+        /// <summary>The middle of the top edge, away from the window buttons in both corners.</summary>
+        private void Lay(bool open)
+        {
+            Size size = open ? OpenSize : FoldedSize;
+            BackColor = open ? OpenColor : FoldedColor;
+            foreach (Control control in Controls) control.Visible = open;
+            SetBounds(screen.Left + (screen.Width - size.Width) / 2, screen.Top, size.Width, size.Height);
         }
         protected override void Dispose(bool disposing)
         {

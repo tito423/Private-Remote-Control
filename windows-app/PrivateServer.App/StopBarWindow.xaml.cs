@@ -1,13 +1,14 @@
 using System.Runtime.InteropServices;
 using System.Windows;
-using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Threading;
 
 namespace PrivateServer.App;
 
 /// <summary>
 /// Non-disableable always-on-top stop bar displayed whenever any remote control session is active (§3).
+/// After a few seconds it folds into a thin line that stays visible and opens again under the pointer.
 /// Uses WS_EX_NOACTIVATE + WS_EX_TOOLWINDOW so it never steals focus and stays above all windows.
 /// </summary>
 public partial class StopBarWindow : Window
@@ -30,7 +31,8 @@ public partial class StopBarWindow : Window
 
     private string _sessionId = "";
     private bool _viewOnly;
-    private bool _collapsed;
+    private readonly StopBarFold _fold = new(DateTime.UtcNow);
+    private readonly DispatcherTimer _foldTimer = new() { Interval = TimeSpan.FromMilliseconds(200) };
     private readonly Func<string, Task> _onStop;
     private readonly Func<string, bool, Task> _onToggleViewOnly;
 
@@ -42,7 +44,17 @@ public partial class StopBarWindow : Window
         Loaded += (_, _) => PositionTopCenter();
         IsVisibleChanged += (_, _) =>
         {
-            if (IsVisible) RaiseAboveCurtain();
+            if (!IsVisible) { _foldTimer.Stop(); return; }
+            _fold.Restart(DateTime.UtcNow);
+            ShowOpen(true);
+            _foldTimer.Start();
+            RaiseAboveCurtain();
+        };
+        _foldTimer.Tick += (_, _) =>
+        {
+            bool wasOpen = _fold.Open;
+            bool open = _fold.Update(IsMouseOver, DateTime.UtcNow);
+            if (open != wasOpen) ShowOpen(open);
         };
     }
 
@@ -65,6 +77,7 @@ public partial class StopBarWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         var hwnd = new WindowInteropHelper(this).Handle;
+        _foldTimer.Stop();
         if (hwnd != IntPtr.Zero) RemoveProp(hwnd, StopBarProperty);
         base.OnClosed(e);
     }
@@ -88,7 +101,7 @@ public partial class StopBarWindow : Window
             : (isEn ? "View Only" : "عرض بس");
         StopButton.Content = isEn ? "Stop Now" : "إيقاف فوري";
 
-        StatusDot.Fill = new SolidColorBrush(viewOnly ? ColorFromHex("#F5C875") : ColorFromHex("#D8F99A"));
+        FoldedLine.Background = StatusDot.Fill = new SolidColorBrush(viewOnly ? ColorFromHex("#F5C875") : ColorFromHex("#D8F99A"));
         RootBorder.BorderBrush = new SolidColorBrush(viewOnly ? ColorFromHex("#8CF5C875") : ColorFromHex("#75D8F99A"));
         PositionTopCenter();
         if (IsVisible) RaiseAboveCurtain();
@@ -99,16 +112,17 @@ public partial class StopBarWindow : Window
         UpdateLayout();
         var area = SystemParameters.WorkArea;
         Left = area.Left + Math.Max(12, (area.Width - ActualWidth) / 2);
-        Top = area.Top + 10;
+        Top = area.Top;
     }
 
     private static System.Windows.Media.Color ColorFromHex(string hex)
         => (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(hex);
 
-    private void RootBorder_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    private void ShowOpen(bool open)
     {
-        if (e.ButtonState == MouseButtonState.Pressed)
-            DragMove();
+        RootBorder.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        FoldedLine.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
+        PositionTopCenter();
     }
 
     private async void ViewOnlyButton_Click(object sender, RoutedEventArgs e)
@@ -125,14 +139,5 @@ public partial class StopBarWindow : Window
         StopButton.IsEnabled = false;
         try { await _onStop(_sessionId); }
         finally { StopButton.IsEnabled = true; }
-    }
-
-    private void CollapseButton_Click(object sender, RoutedEventArgs e)
-    {
-        _collapsed = !_collapsed;
-        SubtitleText.Visibility = _collapsed ? Visibility.Collapsed : Visibility.Visible;
-        ViewOnlyButton.Visibility = _collapsed ? Visibility.Collapsed : Visibility.Visible;
-        CollapseButton.Content = _collapsed ? "⊞" : "⊟";
-        PositionTopCenter();
     }
 }

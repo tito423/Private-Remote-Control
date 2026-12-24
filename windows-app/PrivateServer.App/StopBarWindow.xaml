@@ -12,14 +12,14 @@
         SizeToContent="WidthAndHeight"
         FlowDirection="RightToLeft"
         Title="Private Remote Control — شريط الإيقاف">
+    <Grid>
     <Border x:Name="RootBorder"
             CornerRadius="16"
             Background="#F2141D17"
             BorderBrush="#75D8F99A"
             BorderThickness="1.5"
             Padding="14,8"
-            Margin="8"
-            MouseLeftButtonDown="RootBorder_MouseLeftButtonDown">
+            Margin="8">
         <Border.Effect>
             <DropShadowEffect BlurRadius="20" ShadowDepth="6" Opacity="0.55" Color="#000000"/>
         </Border.Effect>
@@ -64,7 +64,6 @@
                     BorderBrush="Transparent"
                     BorderThickness="0"
                     Padding="14,5"
-                    Margin="0,0,8,0"
                     FontSize="12"
                     FontWeight="Bold"
                     Cursor="Hand">
@@ -74,23 +73,13 @@
                     </Style>
                 </Button.Resources>
             </Button>
-            <Button x:Name="CollapseButton"
-                    Content="⊟"
-                    ToolTip="تصغير الشريط (يبقى ظاهرًا للأمان)"
-                    Click="CollapseButton_Click"
-                    Foreground="#D2DFD3"
-                    Background="#243329"
-                    BorderBrush="#3C5242"
-                    BorderThickness="1"
-                    Padding="8,4"
-                    FontSize="12"
-                    Cursor="Hand">
-                <Button.Resources>
-                    <Style TargetType="Border">
-                        <Setter Property="CornerRadius" Value="9"/>
-                    </Style>
-                </Button.Resources>
-            </Button>
         </StackPanel>
     </Border>
+    <!-- What stays while the bar is folded. -->
+    <Border x:Name="FoldedLine"
+            Width="72"
+            Height="5"
+            Background="#D8F99A"
+            Visibility="Collapsed"/>
+    </Grid>
 </Window>

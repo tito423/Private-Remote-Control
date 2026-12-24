@@ -25,7 +25,7 @@ test('Secure desktop selection uses the Windows lock state and input desktop tog
   t.after(() => fs.rm(directory, { recursive: true, force: true }))
   const binary = path.join(directory, 'decision.exe')
   const sources = ['desktop/DesktopHost.cs', 'desktop/DesktopPower.cs', 'desktop/SessionService.cs',
-    'desktop/UacMonitor.cs', 'desktop/UacPrompt.cs', 'desktop/PhoneMic.cs', 'test/desktop-session-host/WindowsDesktopDecision.cs']
+    'desktop/UacMonitor.cs', 'desktop/UacPrompt.cs', 'desktop/PhoneMic.cs', 'desktop/StopBarFold.cs', 'test/desktop-session-host/WindowsDesktopDecision.cs']
   const absoluteSources = sources.map((source) => path.resolve(source))
   execFileSync(csc, ['/nologo', '/target:exe', '/platform:x64', '/warnaserror+', '/main:WindowsDesktopDecision',
     '/reference:System.Drawing.dll', '/reference:System.Windows.Forms.dll', '/reference:System.Web.Extensions.dll',
