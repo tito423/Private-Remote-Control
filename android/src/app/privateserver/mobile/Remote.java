@@ -156,7 +156,7 @@ final class Remote {
         try (InputStream stream = connection.getErrorStream()) {
             if (stream != null) message = new JSONObject(read(stream, 32768)).optString("error", null);
         } catch (Exception ignored) {}
-        if (message != null) throw new AppError.ServerResponse(message);
+        if (message != null) throw new AppError.ServerResponse(code, message);
         throw new AppError(R.string.server_http_error, code);
     }
 

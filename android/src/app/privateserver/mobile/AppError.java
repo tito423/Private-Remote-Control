@@ -27,8 +27,11 @@ final class AppError extends IOException {
     }
 
     static final class ServerResponse extends IOException {
-        ServerResponse(String message) {
+        final int code;
+
+        ServerResponse(int code, String message) {
             super(message);
+            this.code = code;
         }
     }
 }

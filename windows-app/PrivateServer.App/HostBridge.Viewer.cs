@@ -113,8 +113,8 @@ public sealed partial class HostBridge
     {
         var op = GetString(payload, "op");
         var session = RequireViewer(payload,
-            input: op is "privacy" or "lockOnEnd" or "lockNow" or "sas" or "restart",
-            trusted: op is "clipboard" or "privacy" or "lockOnEnd" or "lockNow" or "restart");
+            input: op is "privacy" or "lockOnEnd" or "lockNow" or "sas" or "restart" or "shutdown",
+            trusted: op is "clipboard" or "privacy" or "lockOnEnd" or "lockNow" or "restart" or "shutdown");
         var enabled = GetBool(payload, "enabled");
         object args = op switch
         {
@@ -126,20 +126,37 @@ public sealed partial class HostBridge
                 => new { quality = GetInt(payload, "quality", 1), fps = GetInt(payload, "fps", 0) },
             "sas" or "lockNow" => new { },
             "chat" => new { text = DesktopProtocol.ValidateChat(GetString(payload, "text")) },
-            "restart" when GetBool(payload, "confirm") => new { confirm = true },
+            "restart" or "shutdown" when GetBool(payload, "confirm") => new { confirm = true },
             _ => throw new InvalidOperationException("Invalid desktop command."),
         };
-        if (op == "restart")
+        if (op is "restart" or "shutdown")
         {
-            bool english = _store.Load().Preferences.Language == "en";
-            if (System.Windows.MessageBox.Show(System.Windows.Application.Current.MainWindow,
-                english ? "Restart the remote Windows PC now?" : "تأكد إنك عايز تعيد تشغيل اللابتوب البعيد دلوقتي.",
-                english ? "Restart remote PC" : "إعادة تشغيل اللابتوب", System.Windows.MessageBoxButton.YesNo,
-                System.Windows.MessageBoxImage.Warning, System.Windows.MessageBoxResult.No) != System.Windows.MessageBoxResult.Yes)
-                return new { cancelled = true };
+            if (!ConfirmPower(op == "shutdown")) return new { cancelled = true };
             if (session != RequireViewer(payload, input: true, trusted: true)) throw new InvalidOperationException();
         }
         return await session.ControlAsync(op, args, session.ConnectionToken);
+    }
+
+    private bool ConfirmPower(bool shutdown)
+    {
+        bool english = _store.Load().Preferences.Language == "en";
+        string question = (shutdown, english) switch
+        {
+            (true, true) => "Shut down the remote PC now? You cannot turn it on again from here.",
+            (true, false) => "هل تريد إيقاف تشغيل اللابتوب البعيد الآن؟ لن تستطيع تشغيله من هنا.",
+            (false, true) => "Restart the remote Windows PC now?",
+            (false, false) => "تأكد إنك عايز تعيد تشغيل اللابتوب البعيد دلوقتي.",
+        };
+        string title = (shutdown, english) switch
+        {
+            (true, true) => "Shut down remote PC",
+            (true, false) => "إيقاف تشغيل اللابتوب",
+            (false, true) => "Restart remote PC",
+            (false, false) => "إعادة تشغيل اللابتوب",
+        };
+        return System.Windows.MessageBox.Show(System.Windows.Application.Current.MainWindow, question, title,
+            System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Warning,
+            System.Windows.MessageBoxResult.No) == System.Windows.MessageBoxResult.Yes;
     }
 
     private object HandleDesktopAudio(JsonElement payload)

@@ -7,6 +7,7 @@ import android.database.Cursor;
 import android.graphics.*;
 import android.net.Uri;
 import android.os.*;
+import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 import android.text.*;
 import android.view.*;
@@ -29,7 +30,9 @@ public final class MainActivity extends LocalizedActivity {
     private static final int PAGE_LIMIT = 200;
     private static final int REQ_UAC_NOTIFICATIONS = 202;
     private static final int REQ_TAILNET_NOTIFICATIONS = 203;
-    private static final int REQ_APP_LOCK = 204;
+    private static final int REQ_APP_LOCK = 204, REQ_UPLOAD_FOLDER = 104;
+    /** Id of the finished download a notification asks to open. */
+    static final String OPEN_TRANSFER = "openTransfer";
     private final ExecutorService workers = Executors.newFixedThreadPool(4);
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final FileThumbnails thumbnails = new FileThumbnails();
@@ -49,13 +52,17 @@ public final class MainActivity extends LocalizedActivity {
     private TextView emptyNotice, countSummary, sortButton, viewModeButton;
     private EditText searchInput;
     private JSONObject selection;
+    private LinearLayout selectionBar;
+    /** The transfers page updates in place, so a tap or a scroll is never lost to a progress report. */
+    private final Map<String, TransferCard> transferCards = new HashMap<>();
+    private String shownTransfers = "", transferToOpen;
     private String uploadRoot, uploadPath, uploadAddress, downloadAddress, uacPermissionAddress;
     private int generation, completed, connectionAttempt;
     private final Runnable debouncedSearch = () -> loadPage(0, false);
     private final BroadcastReceiver changes = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
-            if ("jobs".equals(page)) render();
-            if ("files".equals(page) && completed != completeCount()) {
+            if ("jobs".equals(page)) refreshJobs();
+            if ("files".equals(page) && completed != completeCount() && !selecting()) {
                 completed = completeCount();
                 load();
             }
@@ -82,8 +89,9 @@ public final class MainActivity extends LocalizedActivity {
             try { selection = new JSONObject(state.getString("selection", "")); } catch (Exception ignored) {}
         }
         if (getIntent().getBooleanExtra("transfers", false)) page = "jobs";
+        if (state == null) transferToOpen = getIntent().getStringExtra(OPEN_TRANSFER);
         if (state == null) receiveShare(getIntent());
-        cleanIncoming();
+        PhoneFiles.deleteOldCopies(this);
         IntentFilter update = new IntentFilter(Transfers.CHANGED);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(changes, update, RECEIVER_NOT_EXPORTED);
         else registerReceiver(changes, update);
@@ -115,6 +123,8 @@ public final class MainActivity extends LocalizedActivity {
     @Override protected void onResume() {
         super.onResume();
         UacAlerts.resume(this);
+        Transfers.recover(this);
+        openFinishedTransfer();
         if (waitingForTailscale && TailscaleApp.installed(this) && !AppLock.locked(this)) {
             waitingForTailscale = false;
             askLaptop();
@@ -141,6 +151,7 @@ public final class MainActivity extends LocalizedActivity {
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (intent.getBooleanExtra("transfers",false)) go("jobs");
+        transferToOpen = intent.getStringExtra(OPEN_TRANSFER);
         receiveShare(intent);
         offerSharedFiles();
     }
@@ -226,39 +237,8 @@ public final class MainActivity extends LocalizedActivity {
             try { remote.post("mkdir", Remote.object("root", target, "path", "", "name", folder)); }
             catch (Exception exists) { }
             JSONArray jobs = new JSONArray();
-            if (text != null) {
-                java.io.File note = incomingFile("shared-text-" + System.currentTimeMillis() + ".txt");
-                try (java.io.FileOutputStream out = new java.io.FileOutputStream(note)) {
-                    out.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                }
-                jobs.put(Transfers.job("up", remote.base, target, folder, note.getName(), note.length(), Uri.fromFile(note)));
-            }
-            for (Uri uri : files) {
-                String name = null; long size = -1;
-                try (Cursor cursor = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE}, null, null, null)) {
-                    if (cursor != null && cursor.moveToFirst()) {
-                        name = cursor.getString(0);
-                        if (!cursor.isNull(1)) size = cursor.getLong(1);
-                    }
-                }
-                name = safeIncomingName(name);
-                Uri source = uri;
-                boolean persisted = false;
-                for (android.content.UriPermission held : getContentResolver().getPersistedUriPermissions())
-                    if (held.getUri().equals(uri) && held.isReadPermission()) persisted = true;
-                if (!persisted || size < 0) {
-                    // The share grant ends with this screen: upload from a private copy instead.
-                    java.io.File copy = incomingFile(name);
-                    try (java.io.InputStream in = getContentResolver().openInputStream(uri);
-                         java.io.FileOutputStream out = new java.io.FileOutputStream(copy)) {
-                        byte[] buffer = new byte[256 * 1024];
-                        int read;
-                        while ((read = in.read(buffer)) > 0) out.write(buffer, 0, read);
-                    }
-                    source = Uri.fromFile(copy); size = copy.length();
-                }
-                jobs.put(Transfers.job("up", remote.base, target, folder, name, size, source));
-            }
+            if (text != null) jobs.put(PhoneFiles.textJob(this, remote.base, target, folder, text));
+            for (Uri uri : files) jobs.put(PhoneFiles.uploadJob(this, remote.base, target, folder, uri));
             return Remote.object("jobs", jobs);
         }, result -> {
             JSONArray jobs = result.optJSONArray("jobs");
@@ -266,30 +246,6 @@ public final class MainActivity extends LocalizedActivity {
             toast(getString(R.string.saving_to_laptop, jobs == null ? 0 : jobs.length()));
             go("jobs");
         }, this::toast);
-    }
-
-    private java.io.File incomingFile(String name) {
-        java.io.File folder = new java.io.File(getCacheDir(), "incoming/" + java.util.UUID.randomUUID());
-        folder.mkdirs();
-        return new java.io.File(folder, name);
-    }
-
-    private static String safeIncomingName(String name) {
-        String clean = name == null ? "" : name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_").replaceAll("^[.\\s]+", "").trim();
-        if (clean.isEmpty()) clean = "shared-" + System.currentTimeMillis();
-        return clean.length() > 120 ? clean.substring(clean.length() - 120) : clean;
-    }
-
-    private void cleanIncoming() {
-        java.io.File[] old = new java.io.File(getCacheDir(), "incoming").listFiles();
-        if (old == null) return;
-        long cutoff = System.currentTimeMillis() - 3L * 24 * 60 * 60 * 1000;
-        for (java.io.File folder : old) {
-            if (folder.lastModified() > cutoff) continue;
-            java.io.File[] inside = folder.listFiles();
-            if (inside != null) for (java.io.File file : inside) file.delete();
-            folder.delete();
-        }
     }
 
     @Override public void onConfigurationChanged(Configuration state) { super.onConfigurationChanged(state); render(); }
@@ -311,6 +267,7 @@ public final class MainActivity extends LocalizedActivity {
     }
 
     @Override public void onBackPressed() {
+        if (selecting()) { select(new ArrayList<>()); return; }
         if (searching) {
             searching = false;
             search = "";
@@ -329,7 +286,7 @@ public final class MainActivity extends LocalizedActivity {
         JSONArray jobs = Transfers.read(this);
         for (int index = 0; index < jobs.length(); index++) {
             JSONObject job = jobs.optJSONObject(index);
-            if ("up".equals(job.optString("direction")) && "done".equals(job.optString("state"))) count++;
+            if (job.optString("direction").startsWith("up") && "done".equals(job.optString("state"))) count++;
         }
         return count;
     }
@@ -609,6 +566,8 @@ public final class MainActivity extends LocalizedActivity {
         boolean recyclingPage = "trash".equals(page) || ("files".equals(page) && !root.isEmpty());
         fileRecycler = null;
         fileAdapter = null;
+        selectionBar = null;
+        transferCards.clear();
         fastScrollBar = null;
         emptyNotice = null;
         countSummary = null;
@@ -838,9 +797,11 @@ public final class MainActivity extends LocalizedActivity {
             pad(title,9,0);
             TextView name = text(path.isEmpty() ? item.optString("label",getString(R.string.files)) : basename(path),21,INK,true);
             name.setMaxLines(1); name.setEllipsize(TextUtils.TruncateAt.END);
+            name.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START);
             full(title,name,-2);
             space(title,3);
-            String source = item.optBoolean("volume") ? getString(R.string.windows_explorer_read_only) : getString(R.string.quick_folders);
+            String source = getString(!item.optBoolean("volume") ? R.string.quick_folders
+                : item.optBoolean("writable") ? R.string.windows_explorer_writable : R.string.windows_explorer_read_only);
             TextView subtitle = text(path.isEmpty() ? source : getString(R.string.folder_path, item.optString("label"), path),12,MUTED,false);
             subtitle.setSingleLine(true); subtitle.setEllipsize(TextUtils.TruncateAt.START);
             full(title,subtitle,-2);
@@ -855,7 +816,7 @@ public final class MainActivity extends LocalizedActivity {
             LinearLayout topActions = row();
             weighted(topActions,action("computer",getString(R.string.computer),false,this::openExplorer),44,6);
             if (item.optBoolean("writable")) {
-                weighted(topActions,action("upload",getString(R.string.upload),true,() -> pickPhone(root,path,false)),44,6);
+                weighted(topActions,action("upload",getString(R.string.upload),true,() -> chooseUpload(root,path,address)),44,6);
             }
             weighted(topActions,action("more",getString(R.string.options),false,this::folderMenu),44,0);
             full(content,topActions,-2);
@@ -904,13 +865,19 @@ public final class MainActivity extends LocalizedActivity {
 
         fileAdapter = new FileListAdapter(this, thumbnails, new FileListAdapter.Listener() {
             @Override public void onItemClick(JSONObject item) {
-                if (trash) restore(item);
+                if (selecting()) toggleSelection(item);
+                else if (trash) restore(item);
                 else if ("folder".equals(item.optString("kind"))) open(item.optString("root"), item.optString("path"));
                 else preview(item);
             }
             @Override public void onItemAction(JSONObject item) {
                 if (trash) restore(item);
                 else fileMenu(item);
+            }
+            @Override public void onItemDownload(JSONObject item) { download(item, address); }
+            @Override public void onItemLongClick(JSONObject item) {
+                if (trash) restore(item);
+                else toggleSelection(item);
             }
         });
         fileAdapter.configure(connected ? remote() : null, trash, gridMode);
@@ -951,6 +918,59 @@ public final class MainActivity extends LocalizedActivity {
         updateEmptyOverlay();
 
         content.addView(listHost, new LinearLayout.LayoutParams(-1, 0, 1));
+        selectionBar = row();
+        pad(selectionBar, 0, 6);
+        selectionBar.setVisibility(View.GONE);
+        full(content, selectionBar, -2);
+    }
+
+    // ==================== Choosing several files ====================
+
+    private boolean selecting() { return fileAdapter != null && fileAdapter.selecting(); }
+
+    private void toggleSelection(JSONObject item) {
+        fileAdapter.toggle(item);
+        showSelectionBar();
+    }
+
+    private void select(List<JSONObject> items) {
+        fileAdapter.select(items);
+        showSelectionBar();
+    }
+
+    private void showSelectionBar() {
+        List<JSONObject> chosen = fileAdapter.selection();
+        selectionBar.removeAllViews();
+        selectionBar.setVisibility(chosen.isEmpty() ? View.GONE : View.VISIBLE);
+        if (chosen.isEmpty()) return;
+        String from = address;
+        weighted(selectionBar, action("download", getString(R.string.download_selected, chosen.size()), true, () -> {
+            select(new ArrayList<>());
+            for (JSONObject item : chosen) download(item, from);
+        }), 48, 6);
+        addSelectionTool("grid", R.string.select_all, () -> select(currentItems));
+        if (chosen.get(0).optBoolean("writable")) addSelectionTool("trash", R.string.move_to_trash, () -> trashAll(chosen));
+        if (chosen.size() == 1) addSelectionTool("more", R.string.options, () -> { select(new ArrayList<>()); fileMenu(chosen.get(0)); });
+        addSelectionTool("close", R.string.cancel, () -> select(new ArrayList<>()));
+    }
+
+    private void addSelectionTool(String icon, int label, Runnable tap) {
+        LinearLayout.LayoutParams place = new LinearLayout.LayoutParams(d(48), d(48));
+        place.setMarginEnd(d(6));
+        selectionBar.addView(small(icon, getString(label), tap), place);
+    }
+
+    private void trashAll(List<JSONObject> items) {
+        String count = getResources().getQuantityString(R.plurals.item_count, items.size(), items.size());
+        confirm(getString(R.string.confirm_move_to_trash), items.size() == 1 ? items.get(0).optString("name") : count,
+            getString(R.string.move_to_trash), () -> {
+                Remote source = remote();
+                select(new ArrayList<>());
+                work(() -> {
+                    for (JSONObject item : items) source.post("trash", location(item));
+                    return items.size();
+                }, moved -> { toast(getString(R.string.moved_to_trash)); load(); }, problem -> { toast(problem); load(); });
+            });
     }
 
     private TextView smallPill(String label, Runnable tap) {
@@ -1043,7 +1063,7 @@ public final class MainActivity extends LocalizedActivity {
         String endpoint = address;
         menu(upload ? getString(R.string.upload_to_computer_folder) : getString(R.string.choose_folder_or_drive),labels,index -> {
             String chosen = options.get(index).optString("id");
-            if (upload) pickPhone(chosen, "", false, endpoint);
+            if (upload) chooseUpload(chosen, "", endpoint);
             else if (address.equals(endpoint)) open(chosen, "");
         });
     }
@@ -1071,15 +1091,17 @@ public final class MainActivity extends LocalizedActivity {
         if (folder) {
             String id = item.optString("root"), directory = item.optString("path");
             labels.add(getString(R.string.open_folder)); actions.add(() -> open(id,directory));
+            if (PhoneStorage.savesDirectly()) { labels.add(getString(R.string.download_folder_to_phone)); actions.add(() -> download(item, source.base)); }
             if (writable) {
-                labels.add(getString(R.string.upload_to_this_folder)); actions.add(() -> pickPhone(id,directory,false,source.base));
+                labels.add(getString(R.string.upload_to_this_folder)); actions.add(() -> chooseUpload(id,directory,source.base));
                 labels.add(getString(R.string.new_folder)); actions.add(() -> newFolder(id,directory));
             }
         } else {
             labels.add(getString(R.string.preview)); actions.add(() -> preview(item, source));
             labels.add(getString(R.string.share)); actions.add(() -> SharedPreview.share(this,source,item));
             labels.add(getString(R.string.open_with)); actions.add(() -> SharedPreview.open(this,source,item));
-            labels.add(getString(R.string.download_to_phone)); actions.add(() -> save(item, source.base));
+            labels.add(getString(R.string.download_to_phone)); actions.add(() -> download(item, source.base));
+            if (PhoneStorage.savesDirectly()) { labels.add(getString(R.string.download_to_chosen_place)); actions.add(() -> save(item, source.base)); }
             labels.add(getString(R.string.upload_to_drive)); actions.add(() -> pushDrive(item, source.base));
         }
         if (writable) {
@@ -1183,47 +1205,173 @@ public final class MainActivity extends LocalizedActivity {
 
     private void jobs() {
         JSONArray jobs = Transfers.read(this);
+        shownTransfers = transferStates(jobs);
         heading(getString(R.string.transfers),jobs.length() == 0 ? "" : getResources().getQuantityString(R.plurals.transfer_count, jobs.length(), jobs.length()));
         space(content,12);
         if (jobs.length() == 0) { message(getString(R.string.transfers_hint),getString(R.string.upload_to_computer),() -> chooseRoot(true)); return; }
-        for (int index = jobs.length() - 1; index >= 0; index--) {
-            JSONObject job = jobs.optJSONObject(index);
-            LinearLayout card = column();
-            pad(card,13,11); card.setBackground(shape(this,SURFACE,16,LINE));
-            TextView filename = text(job.optString("name"),16,INK,true);
-            filename.setSingleLine(true); filename.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-            full(card,filename,-2);
-            String direction = job.optString("direction");
-            String destination = direction.equals("up") ? getString(R.string.destination_computer) : direction.equals("down") ? getString(R.string.destination_phone) : getString(R.string.destination_drive);
-            String stage = job.optString("state");
-            String details;
-            switch (stage) {
-                case "done": details = getString(R.string.done); break;
-                case "queued": details = getString(R.string.queued); break;
-                case "paused": details = getString(R.string.paused); break;
-                case "failed": details = Transfers.errorText(this, job); break;
-                default: details = Transfers.isActive() ? getString(R.string.transferring) : getString(R.string.ready_to_resume);
-            }
-            space(card,6);
-            full(card,text(getString(R.string.transfer_destination_status, destination, details),13,stage.equals("failed") ? RED : MUTED,false),-2);
-            space(card,8);
-            ProgressBar progress = new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
-            progress.setProgressTintList(ColorStateList.valueOf(LIME));
-            progress.setProgressBackgroundTintList(ColorStateList.valueOf(LINE));
-            progress.setProgress(stage.equals("done") ? 100 : Transfers.percent(job));
-            full(card,progress,8);
-            space(card,5);
-            full(card,text(getString(R.string.progress_fraction, fileSize(this, job.optLong("offset")), fileSize(this, job.optLong("size"))),12,MUTED,false),-2);
-            if (!stage.equals("done")) {
-                boolean running = Transfers.isActive() && (stage.equals("queued") || stage.equals("running"));
-                space(card,9);
-                full(card,action(null,running ? getString(R.string.pause) : getString(R.string.resume),!running,() -> {
-                    if (running) Transfers.pause(this,job.optString("id")); else queue(job);
-                }),48);
-            }
-            full(content,card,-2);
+        if (shownTransfers.contains("done")) {
+            full(content,action("close",getString(R.string.clear_finished),false,() -> Transfers.clearFinished(this)),44);
             space(content,9);
         }
+        for (int index = jobs.length() - 1; index >= 0; index--) {
+            full(content,transferCard(jobs.optJSONObject(index)),-2);
+            space(content,9);
+        }
+    }
+
+    private void refreshJobs() {
+        JSONArray jobs = Transfers.read(this);
+        if (!transferStates(jobs).equals(shownTransfers)) {
+            int scrolled = ((View) content.getParent()).getScrollY();
+            render();
+            View page = (View) content.getParent();
+            page.post(() -> page.scrollTo(0,scrolled));
+            return;
+        }
+        for (int index = 0; index < jobs.length(); index++) {
+            TransferCard card = transferCards.get(jobs.optJSONObject(index).optString("id"));
+            if (card != null) showProgress(card,jobs.optJSONObject(index));
+        }
+    }
+
+    /** Changes when a card needs other buttons or another name, not when bytes arrive. */
+    private static String transferStates(JSONArray jobs) {
+        StringBuilder states = new StringBuilder();
+        for (int index = 0; index < jobs.length(); index++) {
+            JSONObject job = jobs.optJSONObject(index);
+            states.append(job.optString("id")).append(job.optString("state")).append(job.optString("name")).append('\n');
+        }
+        return states.append(Transfers.isActive()).toString();
+    }
+
+    private record TransferCard(ProgressBar bar, TextView amount) {}
+
+    private void showProgress(TransferCard card,JSONObject job) {
+        card.bar.setProgress(job.optString("state").equals("done") ? 100 : Transfers.percent(job));
+        card.amount.setText(getString(R.string.progress_fraction, fileSize(this, job.optLong("offset")), fileSize(this, job.optLong("size"))));
+    }
+
+    private View transferCard(JSONObject job) {
+        String stage = job.optString("state");
+        LinearLayout card = column();
+        pad(card,13,11); card.setBackground(shape(this,SURFACE,16,LINE));
+        TextView filename = text(job.optString("name"),16,INK,true);
+        filename.setSingleLine(true); filename.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        filename.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START);
+        full(card,filename,-2);
+        space(card,6);
+        full(card,text(getString(R.string.transfer_destination_status, transferDestination(job), transferStatus(job)),13,stage.equals("failed") ? RED : MUTED,false),-2);
+        space(card,8);
+        ProgressBar progress = new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+        progress.setProgressTintList(ColorStateList.valueOf(LIME));
+        progress.setProgressBackgroundTintList(ColorStateList.valueOf(LINE));
+        full(card,progress,8);
+        space(card,5);
+        TextView amount = text("",12,MUTED,false);
+        full(card,amount,-2);
+        TransferCard live = new TransferCard(progress,amount);
+        transferCards.put(job.optString("id"),live);
+        showProgress(live,job);
+        space(card,9);
+        full(card,transferButtons(job),-2);
+        return card;
+    }
+
+    private String transferDestination(JSONObject job) {
+        if (job.optString("direction").startsWith("drive")) return getString(R.string.destination_drive);
+        if (!Transfers.fromLaptop(job)) return getString(R.string.destination_computer);
+        boolean downloads = job.optBoolean("direct") || job.optString("direction").equals("down-tree");
+        return getString(downloads ? R.string.destination_phone_downloads : R.string.destination_phone);
+    }
+
+    private String transferStatus(JSONObject job) {
+        switch (job.optString("state")) {
+            case "done":
+                int skipped = job.optInt("skipped");
+                return skipped == 0 ? getString(R.string.done) : getString(R.string.done_with_skipped, skipped);
+            case "queued": return getString(R.string.queued);
+            case "waiting": return getString(Transfers.isActive() ? R.string.waiting_for_connection : R.string.ready_to_resume);
+            case "paused": return getString(R.string.paused);
+            case "failed": return Transfers.errorText(this, job);
+            default: return getString(Transfers.isActive() ? R.string.transferring : R.string.ready_to_resume);
+        }
+    }
+
+    private View transferButtons(JSONObject job) {
+        String stage = job.optString("state"), direction = job.optString("direction"), name = job.optString("name");
+        LinearLayout buttons = row();
+        if (!stage.equals("done")) {
+            boolean running = Transfers.isActive() && !stage.equals("paused") && !stage.equals("failed");
+            weighted(buttons,action(null,getString(running ? R.string.pause : R.string.resume),!running,() -> {
+                if (running) Transfers.pause(this,job.optString("id")); else queue(job);
+            }),48,6);
+        } else if (direction.equals("down")) {
+            Uri file = Uri.parse(job.optString("uri"));
+            weighted(buttons,action(null,getString(R.string.open_file),true,() -> PhoneStorage.open(this,file,name)),48,6);
+            weighted(buttons,action("share",getString(R.string.share),false,() -> PhoneStorage.share(this,file,name)),48,6);
+        } else if (direction.equals("down-tree")) {
+            weighted(buttons,action("folder",getString(R.string.open_phone_downloads),true,
+                () -> startActivity(new Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS))),48,6);
+        } else buttons.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));
+        buttons.addView(small("close",getString(stage.equals("done") ? R.string.remove_from_list : R.string.cancel_transfer),() -> {
+            if (stage.equals("done")) Transfers.remove(this,job);
+            else confirm(getString(R.string.cancel_transfer),name,getString(R.string.cancel_transfer),() -> Transfers.remove(this,job));
+        }),d(48),d(48));
+        return buttons;
+    }
+
+    /** Opens the file a "saved" notification was about, after the app lock lets the owner in. */
+    private void openFinishedTransfer() {
+        if (transferToOpen == null || AppLock.locked(this)) return;
+        String id = transferToOpen;
+        transferToOpen = null;
+        JSONArray jobs = Transfers.read(this);
+        for (int index = 0; index < jobs.length(); index++) {
+            JSONObject job = jobs.optJSONObject(index);
+            if (id.equals(job.optString("id")) && !job.optString("uri").isEmpty()) {
+                PhoneStorage.open(this,Uri.parse(job.optString("uri")),job.optString("name"));
+            }
+        }
+    }
+
+    /** One tap saves in the phone's Downloads. Phones before Android 10 ask where to save each file. */
+    private void download(JSONObject item,String endpoint) {
+        if (PhoneStorage.savesDirectly()) {
+            queue(Transfers.downloadJob(endpoint,item));
+            toast(getString(R.string.saving_to_phone_downloads));
+        } else if ("folder".equals(item.optString("kind"))) toast(getString(R.string.folder_needs_android_10));
+        else save(item,endpoint);
+    }
+
+    private void chooseUpload(String target,String location,String endpoint) {
+        menu(getString(R.string.upload),new String[]{getString(R.string.upload_files),getString(R.string.upload_folder)},index -> {
+            if (index == 0) pickPhone(target,location,false,endpoint);
+            else {
+                uploadRoot = target; uploadPath = location; uploadAddress = endpoint;
+                startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE),REQ_UPLOAD_FOLDER);
+            }
+        });
+    }
+
+    private void queueFolderUpload(Uri tree) {
+        String address = uploadAddress, root = uploadRoot, path = uploadPath;
+        getContentResolver().takePersistableUriPermission(tree,Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        Uri folder = DocumentsContract.buildDocumentUriUsingTree(tree,DocumentsContract.getTreeDocumentId(tree));
+        work(() -> {
+            try (Cursor cursor = getContentResolver().query(folder,new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME},null,null,null)) {
+                if (cursor == null || !cursor.moveToFirst()) throw new AppError(R.string.phone_file_unavailable);
+                return Transfers.job("up-tree",address,root,path,cursor.getString(0),0,tree);
+            }
+        },job -> { queue(job); go("jobs"); },this::toast);
+    }
+
+    private void queueUploads(List<Uri> files) {
+        String address = uploadAddress, root = uploadRoot, path = uploadPath;
+        work(() -> {
+            List<JSONObject> jobs = new ArrayList<>();
+            for (Uri uri : files) jobs.add(PhoneFiles.uploadJob(this,address,root,path,uri));
+            return jobs;
+        },jobs -> { for (JSONObject job : jobs) queue(job); go("jobs"); },this::toast);
     }
 
     private void pickPhone(String target,String location,boolean drive) {
@@ -1241,7 +1389,7 @@ public final class MainActivity extends LocalizedActivity {
     private void save(JSONObject item, String endpoint) {
         selection = item;
         downloadAddress = endpoint;
-        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/octet-stream").addCategory(Intent.CATEGORY_OPENABLE);
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).setType(PhoneStorage.mime(item.optString("name"))).addCategory(Intent.CATEGORY_OPENABLE);
         intent.putExtra(Intent.EXTRA_TITLE,item.optString("name"));
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         startActivityForResult(intent,102);
@@ -1261,17 +1409,20 @@ public final class MainActivity extends LocalizedActivity {
                     item.optString("name"),item.optLong("size"),uri);
                 Transfers.put(job,"etag",item.optString("version"));
                 queue(job); go("jobs");
+            } else if (request == REQ_UPLOAD_FOLDER && uploadAddress != null && data.getData() != null) {
+                queueFolderUpload(data.getData());
             } else if ((request == 101 || request == 103) && uploadAddress != null) {
                 ArrayList<Uri> files = new ArrayList<>();
                 if (data.getClipData() != null) {
                     for (int index = 0; index < data.getClipData().getItemCount(); index++) files.add(data.getClipData().getItemAt(index).getUri());
                 } else if (data.getData() != null) files.add(data.getData());
+                for (Uri uri : files) retain(uri,data,false);
+                if (request == 101) { queueUploads(files); return; }
                 for (Uri uri : files) {
                     try {
-                        retain(uri,data,false);
                         try (Cursor cursor = getContentResolver().query(uri,new String[]{OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE},null,null,null)) {
                             if (cursor == null || !cursor.moveToFirst() || cursor.isNull(1)) { toast(getString(R.string.selected_file_size_unavailable)); continue; }
-                            queue(Transfers.job(request == 103 ? "drive-up" : "up",uploadAddress,uploadRoot,uploadPath,
+                            queue(Transfers.job("drive-up",uploadAddress,uploadRoot,uploadPath,
                                 cursor.getString(0),cursor.getLong(1),uri));
                         }
                     } catch (Exception error) { toast(Remote.explain(this, error)); }
@@ -1337,7 +1488,7 @@ public final class MainActivity extends LocalizedActivity {
         }
         full(pane,note,-2);
         AlertDialog viewer = dialogBuilder().setTitle(item.optString("name")).setView(pane)
-            .setNegativeButton(getString(R.string.close),null).setPositiveButton(getString(R.string.download),(window,which) -> save(item, source.base))
+            .setNegativeButton(getString(R.string.close),null).setPositiveButton(getString(R.string.download),(window,which) -> download(item, source.base))
             .setNeutralButton(getString(R.string.open_with),(window,which) -> SharedPreview.open(this,source,item)).create();
         dialog(viewer);
     }
@@ -1355,7 +1506,7 @@ public final class MainActivity extends LocalizedActivity {
         TextView note = text("",13,MUTED,false); note.setGravity(Gravity.CENTER);
         full(pane,note,-2);
         AlertDialog viewer = dialogBuilder().setTitle(first.optString("name")).setView(pane)
-            .setNegativeButton(getString(R.string.close),null).setPositiveButton(getString(R.string.download),(window,which) -> save(shown[0], source.base))
+            .setNegativeButton(getString(R.string.close),null).setPositiveButton(getString(R.string.download),(window,which) -> download(shown[0], source.base))
             .setNeutralButton(getString(R.string.share),(window,which) -> SharedPreview.share(this,source,shown[0])).create();
         Runnable load = () -> {
             JSONObject current = shown[0];

@@ -762,4 +762,42 @@
     <string name="background_battery_allow">Allow background use</string>
     <string name="background_launch_hint">Your phone may stop this app after you leave it. In App launch, turn off Manage automatically for this app and leave all three options on.</string>
     <string name="background_launch_open">Open the setting</string>
+    <string name="download_item_action">Download %1$s to the phone</string>
+    <string name="download_folder_to_phone">Download folder to phone</string>
+    <string name="download_to_chosen_place">Download to a place I choose</string>
+    <string name="download_selected">Download selected (%1$d)</string>
+    <string name="select_all">Select all</string>
+    <string name="saving_to_phone_downloads">Saving to Downloads, in the Private Remote Control folder.</string>
+    <string name="folder_needs_android_10">Downloading a whole folder needs Android 10 or later.</string>
+    <string name="clear_finished">Clear finished transfers from the list</string>
+    <string name="destination_phone_downloads">To phone Downloads</string>
+    <string name="done_with_skipped">Done. %1$d files were left as they are because the laptop already has them.</string>
+    <string name="waiting_for_connection">Connection lost. The transfer will continue by itself.</string>
+    <string name="open_file">Open</string>
+    <string name="open_phone_downloads">Open Downloads</string>
+    <string name="remove_from_list">Remove from list</string>
+    <string name="cancel_transfer">Cancel transfer</string>
+    <string name="upload_files">Files</string>
+    <string name="upload_folder">A whole folder</string>
+    <string name="windows_explorer_writable">Windows Explorer</string>
+    <string name="phone_file_gone">The file is no longer on the phone. Download it again.</string>
+    <string name="phone_storage_full">The phone does not have enough free space.</string>
+    <string name="transfer_done_channel">Finished file transfers</string>
+    <string name="transfer_failed_title">Could not transfer %1$s</string>
+    <string name="transfer_saved_title">%1$s downloaded</string>
+    <string name="transfer_sent_title">%1$s sent</string>
+    <string name="transfer_tap_to_open">Tap to open the file.</string>
+    <string name="transfer_tap_for_list">Tap to see your transfers.</string>
+    <string name="shut_down_computer">Shut down laptop</string>
+    <string name="shut_down_confirmation">The laptop will turn off completely, and you cannot turn it on from the phone. Someone has to press its power button.</string>
+    <string name="shut_down_now">Shut down now</string>
+    <string name="shutting_down">The laptop is shutting down.</string>
+    <plurals name="transfers_done">
+        <item quantity="one">%1$d transfer finished</item>
+        <item quantity="other">%1$d transfers finished</item>
+    </plurals>
+    <plurals name="transfers_failed">
+        <item quantity="one">%1$d transfer failed</item>
+        <item quantity="other">%1$d transfers failed</item>
+    </plurals>
 </resources>

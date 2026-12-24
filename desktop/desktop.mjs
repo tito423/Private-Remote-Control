@@ -16,6 +16,13 @@ import { DesktopResume } from './resume.mjs'
 
 const execute = promisify(execFile)
 
+/** The delay lets the phone receive the answer before Windows closes the server. */
+const powerDelaySeconds = 5
+const powerActions = {
+  restart: { flag: '/r', label: 'إعادة تشغيل اللابتوب' },
+  shutdown: { flag: '/s', label: 'إيقاف تشغيل اللابتوب' },
+}
+
 export { makePairingCode }
 
 export const CLIPBOARD_TEXT_MAX_BYTES = 1024 * 1024 // 1 MB UTF-8
@@ -1133,19 +1140,19 @@ export function makeDesktop({
       return { ok: true }
     }
 
-    if (op === 'restart') {
-      if (live.trusted !== true) throw failure(403, 'إعادة التشغيل متاحة للأجهزة الموثوقة بس.')
+    if (powerActions[op]) {
+      const { flag, label } = powerActions[op]
+      if (live.trusted !== true) throw failure(403, `${label} متاح للأجهزة الموثوقة بس.`)
       if (active.viewOnly) throw failure(403, 'الجلسة في وضع العرض فقط.')
-      if (message.confirm !== true) throw failure(400, 'لازم تأكيد إعادة تشغيل اللابتوب.')
-      audit?.log('security', 'warn', `طلب إعادة تشغيل اللابتوب عن بُعد (${live.deviceName})`, {
+      if (message.confirm !== true) throw failure(400, `لازم تأكيد ${label}.`)
+      audit?.log('security', 'warn', `طلب ${label} عن بُعد (${live.deviceName})`, {
         sessionId: active.id, deviceId: live.id,
       })
-      if (testMode) {
-        return { ok: true, simulated: true, delaySeconds: 5 }
-      }
+      if (testMode) return { ok: true, simulated: true, action: op, delaySeconds: powerDelaySeconds }
       const shutdownExe = path.join(process.env.WINDIR ?? 'C:\\Windows', 'System32', 'shutdown.exe')
-      await execute(shutdownExe, ['/r', '/t', '5', '/c', 'Private Remote Control remote restart'], { windowsHide: true, timeout: 4000 })
-      return { ok: true, delaySeconds: 5 }
+      await execute(shutdownExe, [flag, '/t', String(powerDelaySeconds), '/c', `Private Remote Control remote ${op}`],
+        { windowsHide: true, timeout: 4000 })
+      return { ok: true, delaySeconds: powerDelaySeconds }
     }
 
     throw failure(400, 'أمر التحكم غير معروف.')

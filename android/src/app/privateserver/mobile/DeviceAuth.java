@@ -298,7 +298,7 @@ final class DeviceAuth {
         JSONObject answer = new JSONObject(text.isEmpty() ? "{}" : text);
         if (status < 200 || status >= 300) {
             String message = answer.optString("error", null);
-            if (message != null) throw new AppError.ServerResponse(message);
+            if (message != null) throw new AppError.ServerResponse(status, message);
             throw new AppError(R.string.server_http_error, status);
         }
         return answer;

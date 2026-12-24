@@ -626,11 +626,15 @@
     <string name="zoom_in">تكبير</string>
     <string name="zoom_out">تصغير</string>
     <plurals name="item_count">
-        <item quantity="one">%1$d عنصر</item>
+        <item quantity="one">عنصر واحد</item>
+        <item quantity="two">عنصران</item>
+        <item quantity="few">%1$d عناصر</item>
         <item quantity="other">%1$d عنصر</item>
     </plurals>
     <plurals name="transfer_count">
-        <item quantity="one">%1$d عملية</item>
+        <item quantity="one">عملية واحدة</item>
+        <item quantity="two">عمليتان</item>
+        <item quantity="few">%1$d عمليات</item>
         <item quantity="other">%1$d عملية</item>
     </plurals>
     <string name="save_to_laptop">حفظ على اللاب</string>
@@ -762,4 +766,46 @@
     <string name="background_battery_allow">السماح بالعمل في الخلفية</string>
     <string name="background_launch_hint">قد يوقف هاتفك هذا التطبيق بعد خروجك منه. في قائمة App launch أوقف «الإدارة التلقائية» لهذا التطبيق، واترك الخيارات الثلاثة مفعّلة.</string>
     <string name="background_launch_open">فتح الإعداد</string>
+    <string name="download_item_action">تنزيل %1$s إلى الهاتف</string>
+    <string name="download_folder_to_phone">تنزيل المجلد إلى الهاتف</string>
+    <string name="download_to_chosen_place">تنزيل إلى مكان أختاره</string>
+    <string name="download_selected">تنزيل المحدد (%1$d)</string>
+    <string name="select_all">تحديد الكل</string>
+    <string name="saving_to_phone_downloads">يُحفظ في «التنزيلات» ضمن مجلد Private Remote Control.</string>
+    <string name="folder_needs_android_10">تنزيل مجلد كامل يحتاج إلى أندرويد 10 أو أحدث.</string>
+    <string name="clear_finished">مسح العمليات المكتملة من القائمة</string>
+    <string name="destination_phone_downloads">إلى تنزيلات الهاتف</string>
+    <string name="done_with_skipped">تم. تُركت %1$d من الملفات لأنها موجودة على اللابتوب.</string>
+    <string name="waiting_for_connection">انقطع الاتصال. سيُستكمل النقل تلقائيًا.</string>
+    <string name="open_file">فتح</string>
+    <string name="open_phone_downloads">فتح التنزيلات</string>
+    <string name="remove_from_list">إزالة من القائمة</string>
+    <string name="cancel_transfer">إلغاء النقل</string>
+    <string name="upload_files">ملفات</string>
+    <string name="upload_folder">مجلد كامل</string>
+    <string name="windows_explorer_writable">مستعرض ويندوز</string>
+    <string name="phone_file_gone">لم يعد الملف موجودًا على الهاتف. نزّله من جديد.</string>
+    <string name="phone_storage_full">لا توجد مساحة كافية على الهاتف.</string>
+    <string name="transfer_done_channel">اكتمال نقل الملفات</string>
+    <string name="transfer_failed_title">تعذّر نقل %1$s</string>
+    <string name="transfer_saved_title">اكتمل تنزيل %1$s</string>
+    <string name="transfer_sent_title">وصل %1$s إلى وجهته</string>
+    <string name="transfer_tap_to_open">اضغط لفتح الملف.</string>
+    <string name="transfer_tap_for_list">اضغط لعرض عمليات النقل.</string>
+    <string name="shut_down_computer">إيقاف تشغيل اللابتوب</string>
+    <string name="shut_down_confirmation">سيُغلق اللابتوب تمامًا، ولن تستطيع تشغيله من الهاتف. تحتاج إلى الضغط على زر التشغيل بنفسك.</string>
+    <string name="shut_down_now">إيقاف التشغيل الآن</string>
+    <string name="shutting_down">يجري إيقاف تشغيل اللابتوب.</string>
+    <plurals name="transfers_done">
+        <item quantity="one">اكتمل نقل عملية واحدة</item>
+        <item quantity="two">اكتملت عمليتا نقل</item>
+        <item quantity="few">اكتملت %1$d عمليات نقل</item>
+        <item quantity="other">اكتملت %1$d عملية نقل</item>
+    </plurals>
+    <plurals name="transfers_failed">
+        <item quantity="one">تعذّرت عملية نقل واحدة</item>
+        <item quantity="two">تعذّرت عمليتا نقل</item>
+        <item quantity="few">تعذّرت %1$d عمليات نقل</item>
+        <item quantity="other">تعذّرت %1$d عملية نقل</item>
+    </plurals>
 </resources>

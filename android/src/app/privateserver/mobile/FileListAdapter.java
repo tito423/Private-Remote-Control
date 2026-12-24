@@ -19,8 +19,10 @@ import androidx.recyclerview.widget.RecyclerView;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 import static app.privateserver.mobile.Design.*;
 
@@ -32,12 +34,15 @@ final class FileListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
     interface Listener {
         void onItemClick(JSONObject item);
         void onItemAction(JSONObject item);
+        void onItemDownload(JSONObject item);
+        void onItemLongClick(JSONObject item);
     }
 
     private final Context context;
     private final FileThumbnails thumbnails;
     private final Listener listener;
     private final List<JSONObject> items = new ArrayList<>();
+    private final Map<String, JSONObject> selected = new LinkedHashMap<>();
     private Remote remote;
     private boolean trash;
     private boolean gridMode;
@@ -59,6 +64,22 @@ final class FileListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
     }
 
     boolean isGridMode() { return gridMode; }
+
+    boolean selecting() { return !selected.isEmpty(); }
+
+    List<JSONObject> selection() { return new ArrayList<>(selected.values()); }
+
+    void toggle(JSONObject item) {
+        String key = itemKey(item);
+        if (selected.remove(key) == null) selected.put(key, item);
+        notifyDataSetChanged();
+    }
+
+    void select(List<JSONObject> chosen) {
+        selected.clear();
+        for (JSONObject item : chosen) selected.put(itemKey(item), item);
+        notifyDataSetChanged();
+    }
 
     List<JSONObject> snapshot() {
         return new ArrayList<>(items);
@@ -202,8 +223,18 @@ final class FileListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
             if (showBadge) h.badge.setText(item.optString("extension").toUpperCase(Locale.ROOT));
         }
 
+        boolean chosen = selected.containsKey(itemKey(item));
+        if (h.downloadButton != null) {
+            h.downloadButton.setVisibility(trash || selecting() ? View.GONE : View.VISIBLE);
+            h.downloadButton.setContentDescription(context.getString(R.string.download_item_action, name));
+            h.downloadButton.setOnClickListener(v -> listener.onItemDownload(item));
+        }
+        if (h.actionButton != null) h.actionButton.setVisibility(selecting() ? View.GONE : View.VISIBLE);
+        h.itemView.setForeground(chosen ? shape(context, subtle(LIME), gridMode ? 14 : 15, LIME) : null);
+        h.itemView.setSelected(chosen);
+
         h.itemView.setOnClickListener(v -> listener.onItemClick(item));
-        h.itemView.setOnLongClickListener(v -> { listener.onItemAction(item); return true; });
+        h.itemView.setOnLongClickListener(v -> { listener.onItemLongClick(item); return true; });
     }
 
     @Override public void onViewRecycled(RecyclerView.ViewHolder holder) {
@@ -243,6 +274,7 @@ final class FileListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
         title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         title.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         title.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
+        title.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START);
         title.setSingleLine(true);
         title.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         title.setIncludeFontPadding(false);
@@ -253,6 +285,7 @@ final class FileListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
         subtitle.setTextColor(MUTED);
         subtitle.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         subtitle.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
+        subtitle.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START);
         subtitle.setSingleLine(true);
         subtitle.setIncludeFontPadding(false);
         LinearLayout.LayoutParams subP = new LinearLayout.LayoutParams(-1, -2);
@@ -261,12 +294,21 @@ final class FileListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
 
         card.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
 
+        FrameLayout downloadBtn = new FrameLayout(context);
+        button(downloadBtn, RAISED, 14, LINE);
+        downloadBtn.setFocusable(true);
+        downloadBtn.addView(new Icon(context, "download", LIME),
+            new FrameLayout.LayoutParams(dp(context, 20), dp(context, 20), Gravity.CENTER));
+        LinearLayout.LayoutParams downloadPlace = new LinearLayout.LayoutParams(dp(context, 48), dp(context, 48));
+        downloadPlace.setMarginEnd(dp(context, 6));
+        card.addView(downloadBtn, downloadPlace);
+
         FrameLayout actionBtn = new FrameLayout(context);
         button(actionBtn, RAISED, 14, LINE);
         actionBtn.setFocusable(true);
         card.addView(actionBtn, dp(context, 48), dp(context, 48));
 
-        return new ItemHolder(card, iconWrap, thumb, title, subtitle, actionBtn, null);
+        return new ItemHolder(card, iconWrap, thumb, title, subtitle, downloadBtn, actionBtn, null);
     }
 
     private ItemHolder createGridHolder() {
@@ -307,12 +349,13 @@ final class FileListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
         title.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         title.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         title.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
+        title.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START);
         title.setPadding(dp(context, 7), dp(context, 6), dp(context, 7), dp(context, 5));
         title.setBackground(new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
             new int[]{0xdd0e1410, 0x880e1410, 0x000e1410}));
         tile.addView(title, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
 
-        return new ItemHolder(tile, iconWrap, thumb, title, null, null, badge);
+        return new ItemHolder(tile, iconWrap, thumb, title, null, null, null, badge);
     }
 
     private View createFooterView() {
@@ -335,17 +378,18 @@ final class FileListAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder
 
 
     static final class ItemHolder extends RecyclerView.ViewHolder {
-        final FrameLayout iconWrap, actionButton;
+        final FrameLayout iconWrap, downloadButton, actionButton;
         final ImageView thumb;
         final TextView title, subtitle, badge;
 
         ItemHolder(View root, FrameLayout iconWrap, ImageView thumb, TextView title,
-                   TextView subtitle, FrameLayout actionButton, TextView badge) {
+                   TextView subtitle, FrameLayout downloadButton, FrameLayout actionButton, TextView badge) {
             super(root);
             this.iconWrap = iconWrap;
             this.thumb = thumb;
             this.title = title;
             this.subtitle = subtitle;
+            this.downloadButton = downloadButton;
             this.actionButton = actionButton;
             this.badge = badge;
         }

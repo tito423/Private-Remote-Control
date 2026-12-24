@@ -394,6 +394,7 @@ test('view-only mode enforces server-side blocking on input, clipboard-write, fi
   // Privacy & restart blocked in view-only
   assert.equal((await client.signedFetch('POST', '/api/desktop/control', { session: sessionId, op: 'privacy', enabled: true })).status, 403)
   assert.equal((await client.signedFetch('POST', '/api/desktop/control', { session: sessionId, op: 'restart', confirm: true })).status, 403)
+  assert.equal((await client.signedFetch('POST', '/api/desktop/control', { session: sessionId, op: 'shutdown', confirm: true })).status, 403)
 
   // Toggle viewOnly OFF -> input, clipboard-write, and upload succeed
   const toggleRes = await client.signedFetch('POST', '/api/desktop/control', { session: sessionId, op: 'viewOnly', enabled: false })
@@ -481,6 +482,10 @@ test('multi-monitor (-1 all), special keys, audio PCM stream, screenshot PNG, co
   const restartRes = await client.signedFetch('POST', '/api/desktop/control', { session: sessionId, op: 'restart', confirm: true })
   assert.equal(restartRes.status, 200)
   assert.equal((await restartRes.json()).simulated, true)
+  // So does shutting down, and the answer names the action that ran
+  assert.equal((await client.signedFetch('POST', '/api/desktop/control', { session: sessionId, op: 'shutdown' })).status, 400)
+  const shutdownRes = await client.signedFetch('POST', '/api/desktop/control', { session: sessionId, op: 'shutdown', confirm: true })
+  assert.equal((await shutdownRes.json()).action, 'shutdown')
 
   // Remote audio stream: rejects wrong session, streams valid PCM16 header + samples for active session
   assert.equal((await client.signedFetch('GET', '/api/desktop/audio?session=wrong-id')).status, 409)

@@ -633,6 +633,7 @@ public final class DesktopActivity extends LocalizedActivity {
         controls.setPadding(d(4), d(4), d(4), d(4));
         controls.setBackgroundColor(SURFACE);
         controls.addView(action(getString(R.string.keyboard), false, this::showKeyboard));
+        controls.addView(action(getString(R.string.desktop_files), false, this::fileTransferMenu));
         keysButton = action(getString(R.string.keys), false, this::toggleSpecialKeysBar);
         controls.addView(keysButton);
         clipButton = action(getString(R.string.clipboard), false, this::clipboardMenu);
@@ -641,7 +642,6 @@ public final class DesktopActivity extends LocalizedActivity {
         controls.addView(audioButton);
         micButton = action(getString(R.string.phone_mic), false, this::toggleMic);
         controls.addView(micButton);
-        controls.addView(action(getString(R.string.desktop_files), false, this::fileTransferMenu));
         controls.addView(action(getString(R.string.screenshot), false, this::takeRemoteScreenshot));
         controls.addView(action(getString(R.string.displays), false, this::monitors));
         controls.addView(action(getString(R.string.quality), false, this::qualities));
@@ -805,6 +805,7 @@ public final class DesktopActivity extends LocalizedActivity {
             getString(R.string.send_text_to_computer),
             getString(R.string.session_history),
             getString(R.string.restart_computer),
+            getString(R.string.shut_down_computer),
             getString(R.string.reconnect),
         };
         new AlertDialog.Builder(this).setTitle(title).setItems(options, (dialog, index) -> {
@@ -821,7 +822,8 @@ public final class DesktopActivity extends LocalizedActivity {
                 case 9: showChatDialog(); break;
                 case 10: showSessionHistory(); break;
                 case 11: confirmRemoteRestart(); break;
-                case 12:
+                case 12: confirmRemoteShutdown(); break;
+                case 13:
                     userDisconnected = false;
                     reconnectAttempt = 0;
                     if (recovering) attemptReconnect();
@@ -968,10 +970,32 @@ public final class DesktopActivity extends LocalizedActivity {
         });
     }
 
+    private boolean powerAllowed() {
+        if (rdp != null || session.isEmpty()) toast(getString(R.string.restart_live_stream_only));
+        else if (!deviceTrusted) toast(getString(R.string.restart_trusted_only));
+        else if (viewOnly) toast(getString(R.string.turn_off_view_only_first));
+        else return true;
+        return false;
+    }
+
+    /** Nothing can turn the laptop on again from here, so the question says so and no reconnection starts. */
+    private void confirmRemoteShutdown() {
+        if (!powerAllowed()) return;
+        new AlertDialog.Builder(this)
+            .setTitle(getString(R.string.shut_down_computer))
+            .setMessage(getString(R.string.shut_down_confirmation))
+            .setNegativeButton(getString(R.string.cancel), null)
+            .setPositiveButton(getString(R.string.shut_down_now), (d, w) ->
+                sendControl(Remote.object("session", session, "op", "shutdown", "confirm", true), ok -> {
+                    if (!ok) return;
+                    userDisconnected = true;
+                    endStream();
+                    status.setText(getString(R.string.shutting_down));
+                })).show();
+    }
+
     private void confirmRemoteRestart() {
-        if (rdp != null || session.isEmpty()) { toast(getString(R.string.restart_live_stream_only)); return; }
-        if (!deviceTrusted) { toast(getString(R.string.restart_trusted_only)); return; }
-        if (viewOnly) { toast(getString(R.string.turn_off_view_only_first)); return; }
+        if (!powerAllowed()) return;
         new AlertDialog.Builder(this)
             .setTitle(getString(R.string.confirm_restart_computer))
             .setMessage(getString(R.string.restart_computer_confirmation))
@@ -1216,7 +1240,8 @@ public final class DesktopActivity extends LocalizedActivity {
         for (int i = 0; i < writable.size(); i++) labels[i] = writable.get(i).optString("label", writable.get(i).optString("id"));
         new AlertDialog.Builder(this).setTitle(getString(R.string.choose_save_folder_computer)).setItems(labels, (d, idx) -> {
             pendingUploadRoot = writable.get(idx).optString("id");
-            Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+            Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
             startActivityForResult(pick, REQ_SEND_FILE);
         }).show();
     }
@@ -1234,54 +1259,62 @@ public final class DesktopActivity extends LocalizedActivity {
         }).show();
     }
 
+    private record RemoteChoice(String label, Runnable pick) {}
+
     private void browseRemoteFolder(String rootId, String relPath, String title) {
         network.execute(() -> {
             try {
-                JSONObject page = remote.listPage(rootId, relPath, "", "", "name", "asc", 0, 200);
-                JSONArray items = page.optJSONArray("items");
-                List<JSONObject> entries = new ArrayList<>();
-                List<String> labels = new ArrayList<>();
-                if (!relPath.isEmpty()) {
-                    labels.add(getString(R.string.up_to_previous_folder));
-                    entries.add(null);
-                }
-                if (items != null) {
-                    for (int i = 0; i < items.length(); i++) {
-                        JSONObject item = items.optJSONObject(i);
-                        if (item == null) continue;
-                        boolean isFolder = "folder".equals(item.optString("kind"));
-                        labels.add((isFolder ? "📁 " : "📄 ") + item.optString("name"));
-                        entries.add(item);
-                    }
-                }
-                if (entries.isEmpty()) {
-                    ui.post(() -> toast(getString(R.string.folder_empty)));
-                    return;
-                }
-                ui.post(() -> {
-                    if (isFinishing() || isDestroyed()) return;
-                    new AlertDialog.Builder(this).setTitle(relPath.isEmpty() ? title : getString(R.string.folder_path, title, relPath))
-                        .setItems(labels.toArray(new String[0]), (d, idx) -> {
-                            JSONObject chosen = entries.get(idx);
-                            if (chosen == null) {
-                                int slash = relPath.lastIndexOf('/');
-                                browseRemoteFolder(rootId, slash > 0 ? relPath.substring(0, slash) : "", title);
-                            } else if ("folder".equals(chosen.optString("kind"))) {
-                                browseRemoteFolder(rootId, chosen.optString("path"), title);
-                            } else {
-                                pendingDownloadItem = chosen;
-                                Intent save = new Intent(Intent.ACTION_CREATE_DOCUMENT)
-                                    .addCategory(Intent.CATEGORY_OPENABLE)
-                                    .setType("*/*")
-                                    .putExtra(Intent.EXTRA_TITLE, chosen.optString("name"));
-                                startActivityForResult(save, REQ_RECV_FILE);
-                            }
-                        }).setNegativeButton(getString(R.string.dismiss), null).show();
-                });
+                List<RemoteChoice> choices = remoteChoices(rootId, relPath, title);
+                ui.post(() -> showRemoteChoices(relPath.isEmpty() ? title : getString(R.string.folder_path, title, relPath), choices));
             } catch (Exception err) {
                 ui.post(() -> toast(Remote.explain(this, err)));
             }
         });
+    }
+
+    private List<RemoteChoice> remoteChoices(String rootId, String relPath, String title) throws Exception {
+        List<RemoteChoice> choices = new ArrayList<>();
+        if (!relPath.isEmpty()) {
+            int slash = relPath.lastIndexOf('/');
+            choices.add(new RemoteChoice(getString(R.string.up_to_previous_folder),
+                () -> browseRemoteFolder(rootId, slash > 0 ? relPath.substring(0, slash) : "", title)));
+            if (PhoneStorage.savesDirectly()) {
+                JSONObject whole = Remote.object("root", rootId, "path", relPath, "name", relPath.substring(slash + 1), "kind", "folder");
+                choices.add(new RemoteChoice("⬇ " + getString(R.string.download_folder_to_phone), () -> download(whole)));
+            }
+        }
+        for (int cursor = 0; cursor >= 0; ) {
+            JSONObject page = remote.listPage(rootId, relPath, "", "", "name", "asc", cursor, 500);
+            JSONArray items = page.getJSONArray("items");
+            for (int index = 0; index < items.length(); index++) {
+                JSONObject item = items.getJSONObject(index);
+                boolean folder = "folder".equals(item.optString("kind"));
+                choices.add(new RemoteChoice((folder ? "📁 " : "📄 ") + item.optString("name"),
+                    folder ? () -> browseRemoteFolder(rootId, item.optString("path"), title) : () -> download(item)));
+            }
+            cursor = page.isNull("nextCursor") ? -1 : page.getInt("nextCursor");
+        }
+        return choices;
+    }
+
+    private void showRemoteChoices(String title, List<RemoteChoice> choices) {
+        if (isFinishing() || isDestroyed()) return;
+        if (choices.isEmpty()) { toast(getString(R.string.folder_empty)); return; }
+        String[] labels = new String[choices.size()];
+        for (int index = 0; index < labels.length; index++) labels[index] = choices.get(index).label;
+        new AlertDialog.Builder(this).setTitle(title).setItems(labels, (d, index) -> choices.get(index).pick.run())
+            .setNegativeButton(getString(R.string.dismiss), null).show();
+    }
+
+    private void download(JSONObject item) {
+        if (PhoneStorage.savesDirectly()) {
+            Transfers.queue(this, Transfers.downloadJob(remote.base, item));
+            toast(getString(R.string.saving_to_phone_downloads));
+            return;
+        }
+        pendingDownloadItem = item;
+        startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType(PhoneStorage.mime(item.optString("name"))).putExtra(Intent.EXTRA_TITLE, item.optString("name")), REQ_RECV_FILE);
     }
 
     private void showActiveTransfersDialog() {
@@ -1294,13 +1327,14 @@ public final class DesktopActivity extends LocalizedActivity {
             if (job == null) continue;
             long size = Math.max(1, job.optLong("size"));
             int pct = (int) Math.min(100, (job.optLong("offset") * 100) / size);
-            String dir = "up".equals(job.optString("direction")) ? "⬆" : "⬇";
+            String dir = Transfers.fromLaptop(job) ? "⬇" : "⬆";
             String state = job.optString("state");
             String label = switch (state) {
                 case "running" -> getString(R.string.transfer_running);
                 case "queued" -> getString(R.string.queued);
+                case "waiting" -> getString(R.string.waiting_for_connection);
                 case "paused" -> getString(R.string.paused);
-                case "failed", "error" -> getString(R.string.transfer_failed);
+                case "failed" -> getString(R.string.transfer_failed);
                 case "done" -> getString(R.string.done);
                 default -> state;
             };
@@ -1310,10 +1344,12 @@ public final class DesktopActivity extends LocalizedActivity {
         new AlertDialog.Builder(this).setTitle(getString(R.string.file_transfer)).setItems(rows.toArray(new String[0]), (d, idx) -> {
             JSONObject job = list.get(idx);
             String state = job.optString("state");
-            if ("running".equals(state) || "queued".equals(state)) {
+            if (Transfers.isActive() && ("running".equals(state) || "queued".equals(state) || "waiting".equals(state))) {
                 Transfers.pause(this, job.optString("id"));
                 toast(getString(R.string.transfer_paused));
-            } else if ("paused".equals(state) || "error".equals(state)) {
+            } else if ("done".equals(state)) {
+                if ("down".equals(job.optString("direction"))) PhoneStorage.open(this, Uri.parse(job.optString("uri")), job.optString("name"));
+            } else {
                 Transfers.queue(this, job);
                 toast(getString(R.string.resuming_transfer));
             }
@@ -1328,7 +1364,7 @@ public final class DesktopActivity extends LocalizedActivity {
                 long size = Math.max(1, job.optLong("size"));
                 int pct = (int) Math.min(100, (job.optLong("offset") * 100) / size);
                 if (status != null && !session.isEmpty()) {
-                    status.setText(getString("up".equals(job.optString("direction")) ? R.string.uploading_progress : R.string.downloading_progress,
+                    status.setText(getString(Transfers.fromLaptop(job) ? R.string.downloading_progress : R.string.uploading_progress,
                         job.optString("name"), pct));
                 }
                 return;
@@ -2103,8 +2139,8 @@ public final class DesktopActivity extends LocalizedActivity {
 
     @Override protected void onActivityResult(int request, int result, Intent value) {
         super.onActivityResult(request, result, value);
-        if (request == REQ_SEND_FILE && result == RESULT_OK && value != null && value.getData() != null) {
-            handlePickedUploadFile(value.getData());
+        if (request == REQ_SEND_FILE && result == RESULT_OK && value != null) {
+            uploadPickedFiles(value);
             return;
         }
         if (request == REQ_RECV_FILE && result == RESULT_OK && value != null && value.getData() != null) {
@@ -2123,21 +2159,24 @@ public final class DesktopActivity extends LocalizedActivity {
         finally { pendingWindowsUser = pendingWindowsPassword = null; }
     }
 
-    private void handlePickedUploadFile(Uri uri) {
+    private void uploadPickedFiles(Intent picked) {
         if (pendingUploadRoot.isEmpty() || viewOnly) return;
-        String name = "file.bin";
-        long size = 0;
-        try (Cursor c = getContentResolver().query(uri, new String[]{ OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE }, null, null, null)) {
-            if (c != null && c.moveToFirst()) {
-                int nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
-                int sizeIdx = c.getColumnIndex(OpenableColumns.SIZE);
-                if (nameIdx >= 0 && c.getString(nameIdx) != null) name = c.getString(nameIdx);
-                if (sizeIdx >= 0) size = c.getLong(sizeIdx);
+        List<Uri> files = new ArrayList<>();
+        if (picked.getClipData() == null) files.add(picked.getData());
+        else for (int index = 0; index < picked.getClipData().getItemCount(); index++) files.add(picked.getClipData().getItemAt(index).getUri());
+        String root = pendingUploadRoot;
+        network.execute(() -> {
+            for (Uri file : files) {
+                try {
+                    getContentResolver().takePersistableUriPermission(file, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    JSONObject job = PhoneFiles.uploadJob(this, remote.base, root, "", file);
+                    ui.post(() -> {
+                        Transfers.queue(this, job);
+                        toast(getString(R.string.upload_started, job.optString("name")));
+                    });
+                } catch (Exception err) { ui.post(() -> toast(Remote.explain(this, err))); }
             }
-        } catch (Exception ignored) {}
-        try { getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch (Exception ignored) {}
-        Transfers.queue(this, Transfers.job("up", remote.base, pendingUploadRoot, "", name, size, uri));
-        toast(getString(R.string.upload_started, name));
+        });
     }
 
     private void handlePickedDownloadDestination(Uri uri) {

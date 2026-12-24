@@ -1117,6 +1117,7 @@
         ${btn('viewerLockOnEnd', t('lockOnEnd'), !trustedControl, state.viewerLockOnEnd)}
         ${btn('viewerScreenshot', t('remoteScreenshot'), !state.viewerConnected || state.viewerLocked)}
         ${btn('viewerRestart', t('restartPc'), !canRestart, null, 'danger')}
+        ${btn('viewerShutdown', t('shutDownPc'), !canRestart, null, 'danger')}
         ${btn('viewerFiles', t('viewerFilesLabel'), !state.viewerConnected, drawer === 'files')}
         ${btn('viewerChat', t('remoteChat'), !state.viewerConnected, drawer === 'chat')}
         ${btn('viewerHistory', t('sessionHistory'), !state.selectedServerId, drawer === 'history')}
@@ -1223,6 +1224,9 @@
     });
     control('viewerRestart', 'restart', () => ({ confirm: true }), (result) => {
       if (!result.cancelled) toast(t('viewerRestarting'));
+    });
+    control('viewerShutdown', 'shutdown', () => ({ confirm: true }), (result) => {
+      if (!result.cancelled) toast(t('viewerShuttingDown'));
     });
     click('viewerScreenshot', async () => {
       await viewerRpc('client.desktopScreenshot');
