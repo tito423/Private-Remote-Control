@@ -294,7 +294,7 @@
     <string name="lock_on_exit_disabled">Automatic locking on exit is off.</string>
     <string name="lock_on_exit_enabled">The computer will lock when the session ends.</string>
     <string name="lock_trusted_only">Locking the computer is available only to trusted devices.</string>
-    <string name="manual_reconnect_hint">%1$s (Tap More → Reconnect)</string>
+    <string name="manual_reconnect_hint">%1$s Tap Reconnect.</string>
     <string name="media_codec_unsupported">This phone does not support the codec (%1$s). Try Open with.</string>
     <string name="media_format_error">Could not play this file format (%1$s). Try Open with.</string>
     <string name="media_http_error">Could not open the file from your computer (error %1$d).</string>
@@ -657,6 +657,7 @@
     <string name="laptop_duplicate_address">This laptop address is already saved.</string>
     <string name="laptop_trusted">This phone is paired and trusted on this laptop</string>
     <string name="laptop_untrusted">This phone is paired and awaiting trust on this laptop</string>
+    <string name="laptop_not_connected">Not connected to the computer.</string>
     <string name="share_pick_laptop">Choose a laptop to save to</string>
     <string name="laptop_alert_monitor">Monitoring laptop alerts</string>
     <string name="uac_alert_laptop_title">%1$s: Administrator permission request</string>

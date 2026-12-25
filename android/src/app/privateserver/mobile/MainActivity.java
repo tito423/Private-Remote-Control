@@ -34,11 +34,12 @@ public final class MainActivity extends LocalizedActivity {
     /** Id of the finished download a notification asks to open. */
     static final String OPEN_TRANSFER = "openTransfer";
     private final ExecutorService workers = Executors.newFixedThreadPool(4);
+    private final ExecutorService connections = Executors.newCachedThreadPool();
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final FileThumbnails thumbnails = new FileThumbnails();
     private String address, page = "home", root = "", path = "", search = "", filter = "", status = "";
     private String sortField = "name", sortDir = "asc";
-    private boolean connected, privateRoute, driveReady, desktopReady, searching, gridMode, manualGridChoice;
+    private boolean connecting, connected, privateRoute, driveReady, desktopReady, searching, gridMode, manualGridChoice;
     private boolean trustedPhone;
     private JSONArray folders = new JSONArray();
     private final List<JSONObject> currentItems = new ArrayList<>();
@@ -113,7 +114,7 @@ public final class MainActivity extends LocalizedActivity {
         networkWatcher = new android.net.ConnectivityManager.NetworkCallback() {
             @Override public void onAvailable(android.net.Network network) {
                 ui.postDelayed(() -> {
-                    if (!connected && !address.isEmpty() && AppSettings.autoReconnect() && !isFinishing()) connect();
+                    if (!connected && !connecting && !address.isEmpty() && AppSettings.autoReconnect() && !isFinishing()) connect();
                 },1500);
             }
         };
@@ -135,7 +136,7 @@ public final class MainActivity extends LocalizedActivity {
             return;
         }
         if (firstResume) { firstResume = false; return; }
-        if (!connected && !address.isEmpty() && AppSettings.autoReconnect()) connect();
+        if (!connected && !connecting && !address.isEmpty() && AppSettings.autoReconnect()) connect();
     }
 
     @Override protected void onSaveInstanceState(Bundle bundle) {
@@ -263,6 +264,7 @@ public final class MainActivity extends LocalizedActivity {
         unregisterReceiver(changes);
         thumbnails.shutdown();
         workers.shutdownNow();
+        connections.shutdownNow();
         super.onDestroy();
     }
 
@@ -295,11 +297,15 @@ public final class MainActivity extends LocalizedActivity {
         if (address.isEmpty()) return;
         String endpoint = address;
         int attempt = ++connectionAttempt;
-        work(() -> new Remote(endpoint).details(), data -> {
+        connecting = true;
+        status = "";
+        render();
+        work(connections, () -> new Remote(endpoint).details(AppSettings.timeout(Remote.CONNECT_CHECK_MS)), data -> {
             if (attempt != connectionAttempt || !endpoint.equals(address)) return;
             adoptLaptopName(endpoint, data);
             folders = data.optJSONArray("roots");
             if (folders == null) folders = new JSONArray();
+            connecting = false;
             connected = true;
             privateRoute = data.optBoolean("remote");
             trustedPhone = privateRoute && data.optBoolean("deviceTrusted");
@@ -311,9 +317,20 @@ public final class MainActivity extends LocalizedActivity {
             if (trustedPhone) startTrustedNotifications();
         }, error -> {
             if (attempt != connectionAttempt || !endpoint.equals(address)) return;
-            connected = privateRoute = driveReady = desktopReady = trustedPhone = false;
-            folders = new JSONArray(); status = error; render();
+            forgetConnection();
+            status = error;
+            render();
         });
+    }
+
+    private void forgetConnection() {
+        connecting = connected = privateRoute = driveReady = desktopReady = trustedPhone = false;
+        folders = new JSONArray();
+    }
+
+    private void reconnectNow() {
+        forgetConnection();
+        connect();
     }
 
     private Remote remote() { return new Remote(address); }
@@ -330,8 +347,9 @@ public final class MainActivity extends LocalizedActivity {
         currentSections.clear();
         totalEntries = filteredEntries = nextCursor = 0;
         hasMore = loadingPage = false;
-        render();
-        if (connected) load(); else connect();
+        if (connected) { render(); load(); }
+        else if (address.isEmpty()) render();
+        else connect();
     }
 
     private void load() {
@@ -561,7 +579,12 @@ public final class MainActivity extends LocalizedActivity {
         wordmark.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         wordmark.setPaddingRelative(d(10),0,d(8),0);
         weighted(bar,wordmark,46,5);
-        bar.addView(small("settings",getString(R.string.connection_settings),this::settings),d(48),d(48));
+        if (!address.isEmpty()) {
+            bar.addView(small("refresh", getString(R.string.reconnect), this::reconnectNow), d(48), d(48));
+        }
+        LinearLayout.LayoutParams settingsParams = new LinearLayout.LayoutParams(d(48), d(48));
+        if (!address.isEmpty()) settingsParams.setMarginStart(d(6));
+        bar.addView(small("settings", getString(R.string.connection_settings), this::settings), settingsParams);
         full(shell,bar,compact() ? 58 : 70);
         boolean recyclingPage = "trash".equals(page) || ("files".equals(page) && !root.isEmpty());
         fileRecycler = null;
@@ -649,7 +672,8 @@ public final class MainActivity extends LocalizedActivity {
         LinearLayout.LayoutParams marker = new LinearLayout.LayoutParams(d(6),d(6));
         marker.setMarginEnd(d(6));
         badge.addView(dot,marker);
-        badge.addView(text(connected ? privateRoute ? getString(R.string.connected_tailscale) : getString(R.string.connected_locally) : getString(R.string.connect_to_computer),12,LIME,true));
+        badge.addView(text(connected ? privateRoute ? getString(R.string.connected_tailscale) : getString(R.string.connected_locally)
+            : getString(connecting ? R.string.connecting_to_computer : R.string.connect_to_computer),12,LIME,true));
         full(overlay,badge,-2);
         space(overlay,9);
         full(overlay,text(compact() ? getString(R.string.home_headline) : getString(R.string.home_headline_multiline),compact() ? 25 : 28,INK,true),-2);
@@ -667,10 +691,15 @@ public final class MainActivity extends LocalizedActivity {
             full(content,action("computer",getString(R.string.remote_desktop),false,() ->
                 startActivity(new Intent(this,DesktopActivity.class).putExtra("address",address))),48);
         }
-        if (!connected && (!status.isEmpty() || address.isEmpty())) {
+        if (!connected) {
             space(content,12);
-            message(address.isEmpty() ? getString(R.string.configure_server_address) : status,address.isEmpty() ? getString(R.string.configure_connection) : getString(R.string.reconnect),
-                address.isEmpty() ? this::editAddress : this::connect);
+            if (address.isEmpty()) {
+                message(getString(R.string.configure_server_address), getString(R.string.configure_connection), this::editAddress);
+            } else {
+                String note = connecting ? getString(R.string.connecting_to_computer)
+                    : status.isEmpty() ? getString(R.string.laptop_not_connected) : status;
+                message(note, getString(R.string.reconnect), this::reconnectNow);
+            }
         }
         if (!address.isEmpty() && (!DeviceAuth.paired(address) || status.contains(SERVER_NOT_PAIRED))) {
             space(content,12);
@@ -704,7 +733,8 @@ public final class MainActivity extends LocalizedActivity {
         heading(getString(R.string.windows_explorer),"");
         space(content,12);
         if (!connected) {
-            message(getString(R.string.connect_to_browse),getString(R.string.reconnect),this::connect);
+            message(getString(connecting ? R.string.connecting_to_computer : R.string.connect_to_browse),
+                getString(R.string.reconnect), this::reconnectNow);
             return;
         }
         List<JSONObject> disks = sharedRoots(true);
@@ -1569,8 +1599,7 @@ public final class MainActivity extends LocalizedActivity {
     private void reconnectToCurrent() {
         address = AppSettings.currentLaptop();
         connectionAttempt++;
-        connected = privateRoute = driveReady = desktopReady = trustedPhone = false;
-        folders = new JSONArray();
+        forgetConnection();
         root = path = "";
         go("home");
     }
@@ -2020,8 +2049,12 @@ public final class MainActivity extends LocalizedActivity {
     private interface Get<T> { T get() throws Exception; }
     private interface Use<T> { void use(T result); }
 
-    private <T> void work(Get<T> operation,Use<T> success,Use<String> failure) {
-        workers.execute(() -> {
+    private <T> void work(Get<T> operation, Use<T> success, Use<String> failure) {
+        work(workers, operation, success, failure);
+    }
+
+    private <T> void work(ExecutorService executor, Get<T> operation, Use<T> success, Use<String> failure) {
+        executor.execute(() -> {
             try {
                 T value = operation.get();
                 runOnUiThread(() -> { if (!isDestroyed() && !isFinishing()) success.use(value); });

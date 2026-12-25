@@ -294,7 +294,7 @@
     <string name="lock_on_exit_disabled">تم إلغاء القفل التلقائي عند الخروج.</string>
     <string name="lock_on_exit_enabled">اللاب هيقفل تلقائيًا عند إنهاء الجلسة.</string>
     <string name="lock_trusted_only">قفل اللاب متاح للأجهزة الموثوقة بس.</string>
-    <string name="manual_reconnect_hint">%1$s (اضغط المزيد ← إعادة الاتصال)</string>
+    <string name="manual_reconnect_hint">%1$s اضغط «إعادة الاتصال».</string>
     <string name="media_codec_unsupported">الترميز (%1$s) مش مدعوم على الموبايل ده. جرّب «فتح باستخدام».</string>
     <string name="media_format_error">تعذّر تشغيل صيغة الملف (%1$s). جرّب «فتح باستخدام».</string>
     <string name="media_http_error">تعذّر فتح الملف من اللاب (خطأ %1$d).</string>
@@ -661,6 +661,7 @@
     <string name="laptop_duplicate_address">عنوان اللاب ده متسجّل بالفعل.</string>
     <string name="laptop_trusted">الموبايل مقترن وموثوق على اللاب ده</string>
     <string name="laptop_untrusted">الموبايل مقترن واللاب لسه ما وثقش فيه</string>
+    <string name="laptop_not_connected">مش متصل باللاب.</string>
     <string name="share_pick_laptop">اختار اللاب اللي تحفظ عليه</string>
     <string name="laptop_alert_monitor">متابعة تنبيهات اللابتوبات</string>
     <string name="uac_alert_laptop_title">%1$s: طلب صلاحية مسؤول</string>

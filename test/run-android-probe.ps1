@@ -3,10 +3,11 @@
 #   android-uac-alerts/UacAlertProbe    Yes / No on Windows permission alerts
 #   android-transfers/TransferProbe     downloads and uploads that are cut, paused, cancelled or refused
 #   android-app-lock/AppLockProbe       password, pattern and wrong attempts on the app lock
+#   android-reconnect/ReconnectProbe    the Reconnect button against a laptop that never answers
 # The APK is re-signed with a throwaway key, because a probe must share the app's signature.
 param([Parameter(Mandatory)][ValidatePattern('^emulator-\d+$')][string]$Serial, [Parameter(Mandatory)][string]$Apk,
     [Parameter(Mandatory)][ValidateSet('android-gestures/GestureProbe', 'android-uac-alerts/UacAlertProbe', 'android-app-lock/AppLockProbe',
-        'android-transfers/TransferProbe')][string]$Probe)
+        'android-transfers/TransferProbe', 'android-reconnect/ReconnectProbe')][string]$Probe)
 $ErrorActionPreference = 'Stop'
 $folder, $class = $Probe.Split('/')
 $source = Join-Path $PSScriptRoot $folder

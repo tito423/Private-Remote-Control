@@ -303,6 +303,10 @@ final class Design {
                 canvas.drawArc(4,4,20,20,40,260,false,paint);
                 poly(canvas, paint, 16,3, 20,7, 15,9);
                 break;
+            case "refresh":
+                canvas.drawArc(4.5f,4.5f,19.5f,19.5f,30,285,false,paint);
+                poly(canvas, paint, 17.3f,2.9f, 17.3f,6.7f, 13.5f,6.7f);
+                break;
             case "subtitles":
                 canvas.drawRoundRect(3,5,21,19,2,2,paint);
                 canvas.drawLine(6,13,12,13,paint);

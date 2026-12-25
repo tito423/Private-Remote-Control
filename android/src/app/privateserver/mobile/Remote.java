@@ -12,6 +12,8 @@ import java.net.HttpURLConnection;
 import java.nio.charset.StandardCharsets;
 
 final class Remote {
+    // Short timeout for initial reachability checks so a dead laptop is reported quickly instead of after 37 s.
+    static final int CONNECT_CHECK_MS = 8000;
     final String base;
 
     Remote(String address) {
@@ -83,6 +85,10 @@ final class Remote {
 
     JSONObject details() throws Exception { return new JSONObject(request("GET", "/api/info", null)); }
 
+    JSONObject details(int timeoutMs) throws Exception {
+        return new JSONObject(request("GET", "/api/info", null, null, timeoutMs));
+    }
+
     JSONArray list(String root, String path) throws Exception {
         return new JSONArray(request("GET", link("list", root, path), null));
     }
@@ -131,13 +137,17 @@ final class Remote {
     }
 
     private String request(String method, String suffix, byte[] data) throws Exception {
-        return request(method,suffix,data,null);
+        return request(method, suffix, data, null, 0);
     }
 
-    private String request(String method,String suffix,byte[] data,String desktopKey) throws Exception {
-        HttpURLConnection connection = connection(method, suffix);
+    private String request(String method, String suffix, byte[] data, String desktopKey) throws Exception {
+        return request(method, suffix, data, desktopKey, 0);
+    }
+
+    private String request(String method, String suffix, byte[] data, String desktopKey, int timeoutMs) throws Exception {
+        HttpURLConnection connection = connection(method, suffix, timeoutMs);
         try {
-            if (desktopKey != null) connection.setRequestProperty("X-Desktop-Key",desktopKey);
+            if (desktopKey != null) connection.setRequestProperty("X-Desktop-Key", desktopKey);
             if (data != null) {
                 connection.setDoOutput(true);
                 connection.setFixedLengthStreamingMode(data.length);

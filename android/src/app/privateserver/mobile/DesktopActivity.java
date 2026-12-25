@@ -98,7 +98,8 @@ public final class DesktopActivity extends LocalizedActivity {
     }
 
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private final ExecutorService network = Executors.newFixedThreadPool(6);
+    // Unbounded pool so a stuck request never blocks the next reconnect attempt.
+    private final ExecutorService network = Executors.newCachedThreadPool();
     private final ArrayDeque<JSONObject> events = new ArrayDeque<>();
     private final AtomicReference<Bitmap> nextFrame = new AtomicReference<>();
     private final AtomicInteger framesInWindow = new AtomicInteger();
@@ -121,7 +122,8 @@ public final class DesktopActivity extends LocalizedActivity {
     private String resumeSession = "", resumeToken = "", streamLease = "";
     private long resumeUntil;
     private boolean recovering, resumeInFlight, pingPending;
-    private TextView reconnectOverlay;
+    private LinearLayout reconnectOverlay;
+    private TextView reconnectMessage;
     private volatile HttpURLConnection audioConnection;
     private int screenId, quality = 1, customFps = 0;
     private boolean autoQuality = true;
@@ -607,12 +609,23 @@ public final class DesktopActivity extends LocalizedActivity {
         statsLp.setMargins(d(8), d(8), d(8), 0);
         viewport.addView(statsBadge, statsLp);
 
-        reconnectOverlay = label(getString(R.string.screen_reconnecting), 14, 0xFFF4F8EF);
-        reconnectOverlay.setPadding(d(16), d(10), d(16), d(10));
-        reconnectOverlay.setBackground(shape(this, 0xED0B110B, 10, 0x66FFFFFF));
+        reconnectOverlay = layout(LinearLayout.VERTICAL);
+        reconnectOverlay.setGravity(Gravity.CENTER_HORIZONTAL);
+        reconnectOverlay.setPadding(d(16), d(12), d(16), d(12));
+        reconnectOverlay.setBackground(shape(this, 0xFF0B110B, 10, 0x66FFFFFF));
         reconnectOverlay.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        reconnectMessage = label(getString(R.string.screen_reconnecting), 14, 0xFFF4F8EF);
+        reconnectMessage.setGravity(Gravity.CENTER);
+        reconnectOverlay.addView(reconnectMessage, new LinearLayout.LayoutParams(-2, -2));
+        TextView reconnectButton = action(getString(R.string.reconnect), true, this::reconnectNow);
+        reconnectButton.setMinHeight(d(48));
+        LinearLayout.LayoutParams buttonParams = new LinearLayout.LayoutParams(-2, -2);
+        buttonParams.topMargin = d(10);
+        reconnectOverlay.addView(reconnectButton, buttonParams);
         reconnectOverlay.setVisibility(View.GONE);
-        viewport.addView(reconnectOverlay, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+        FrameLayout.LayoutParams overlayParams = new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER);
+        overlayParams.setMargins(d(20), d(20), d(20), d(20));
+        viewport.addView(reconnectOverlay, overlayParams);
 
         LinearLayout fullscreenControls = layout(LinearLayout.HORIZONTAL);
         fullscreenMode = action(modeLabel(), false, this::choosePointerMode);
@@ -823,12 +836,7 @@ public final class DesktopActivity extends LocalizedActivity {
                 case 10: showSessionHistory(); break;
                 case 11: confirmRemoteRestart(); break;
                 case 12: confirmRemoteShutdown(); break;
-                case 13:
-                    userDisconnected = false;
-                    reconnectAttempt = 0;
-                    if (recovering) attemptReconnect();
-                    else loadScreens();
-                    break;
+                case 13: reconnectNow(); break;
             }
         }).show();
     }
@@ -1578,13 +1586,35 @@ public final class DesktopActivity extends LocalizedActivity {
         }
     }
 
+    private void showReconnect(CharSequence message) {
+        if (phoneRelay != null || reconnectOverlay == null || reconnectMessage == null) return;
+        reconnectMessage.setText(message);
+        reconnectOverlay.setVisibility(View.VISIBLE);
+    }
+
+    private void showReconnectStatus(CharSequence message) {
+        if (status != null) status.setText(message);
+        showReconnect(message);
+    }
+
+    private void hideReconnectStatus(CharSequence message) {
+        if (status != null) status.setText(message);
+        if (reconnectOverlay != null) reconnectOverlay.setVisibility(View.GONE);
+    }
+
+    private void reconnectNow() {
+        userDisconnected = false;
+        rebootWaiting = false;
+        reconnectAttempt = 0;
+        loadScreens();
+    }
+
     private void scheduleReconnect(String reason) {
         if (stopped || isDestroyed() || userDisconnected || (key.isEmpty() && !DeviceAuth.paired(remote.base))) return;
         if (!resumeSession.isEmpty()) {
             if (SystemClock.elapsedRealtime() >= resumeUntil) { finishReconnect(); return; }
             recovering = true;
-            status.setText(R.string.screen_reconnecting);
-            reconnectOverlay.setVisibility(View.VISIBLE);
+            showReconnectStatus(getString(R.string.screen_reconnecting));
             long delayMs = Math.min(1500, 250L << Math.min(3, reconnectAttempt++));
             ui.removeCallbacks(reconnectWork);
             ui.postDelayed(reconnectWork, delayMs);
@@ -1593,12 +1623,12 @@ public final class DesktopActivity extends LocalizedActivity {
         int maxAttempts = rebootWaiting ? 36 : 15;
         if (reconnectAttempt >= maxAttempts) {
             rebootWaiting = false;
-            status.setText(getString(R.string.manual_reconnect_hint, reason));
+            showReconnectStatus(getString(R.string.manual_reconnect_hint, reason));
             return;
         }
         reconnectAttempt++;
         long delayMs = rebootWaiting ? 5000 : Math.min(10000, 1000L << Math.min(4, reconnectAttempt - 1));
-        status.setText(getString(rebootWaiting ? R.string.reboot_wait_seconds : R.string.reconnect_wait_seconds, delayMs / 1000));
+        showReconnectStatus(getString(rebootWaiting ? R.string.reboot_wait_seconds : R.string.reconnect_wait_seconds, delayMs / 1000));
         ui.removeCallbacks(reconnectWork);
         ui.postDelayed(reconnectWork, delayMs);
     }
@@ -1622,7 +1652,7 @@ public final class DesktopActivity extends LocalizedActivity {
 
     private void finishReconnect() {
         endStream();
-        status.setText(R.string.screen_resume_ended);
+        showReconnectStatus(getString(R.string.screen_resume_ended));
     }
 
     // ==================== Stream Lifecycle & Control ====================
@@ -1634,12 +1664,12 @@ public final class DesktopActivity extends LocalizedActivity {
 
     private void loadScreens() {
         endStream();
-        status.setText(getString(R.string.connecting_to_computer));
+        showReconnectStatus(getString(R.string.connecting_to_computer));
         final int request = generation;
         network.execute(() -> {
             try {
                 try {
-                    JSONObject info = remote.details();
+                    JSONObject info = remote.details(AppSettings.timeout(Remote.CONNECT_CHECK_MS));
                     JSONArray roots = info.optJSONArray("roots");
                     boolean trusted = info.optBoolean("deviceTrusted", false);
                     ui.post(() -> {
@@ -1649,17 +1679,22 @@ public final class DesktopActivity extends LocalizedActivity {
                         if (!clipboardToggledExplicitly) clipboardSyncEnabled = deviceTrusted;
                         updateToggleButtons();
                     });
+                } catch (AppError | AppError.ServerResponse ignored) {
+                } catch (IOException unreachable) {
+                    throw unreachable;
                 } catch (Exception ignored) {}
+                if (request != generation) return;
                 try {
                     JSONObject settings = new JSONObject(remote.desktop("GET", "windows-sign-in", key, null));
                     DesktopKeys.put(this, remote.base + "#windows-server", settings.toString());
                     ui.post(() -> { if (request == generation) windows = settings; });
                 } catch (Exception ignored) {}
+                if (request != generation) return;
                 JSONArray result = new JSONArray(remote.desktop("GET", "screens", key, null));
                 ui.post(() -> {
                     if (request != generation || stopped || isDestroyed()) return;
                     screens = result;
-                    if (screens.length() == 0) { status.setText(getString(R.string.no_display_available)); return; }
+                    if (screens.length() == 0) { hideReconnectStatus(getString(R.string.no_display_available)); return; }
                     if (screenId != -1) {
                         boolean selected = false;
                         for (int index = 0; index < screens.length(); index++) {
@@ -1697,7 +1732,7 @@ public final class DesktopActivity extends LocalizedActivity {
                 }
             }
         }
-        status.setText(phoneRelay != null ? R.string.phone_view_waiting : R.string.opening_windows_screen);
+        showReconnectStatus(getString(phoneRelay != null ? R.string.phone_view_waiting : R.string.opening_windows_screen));
         beginStream(false);
     }
 
@@ -1738,7 +1773,7 @@ public final class DesktopActivity extends LocalizedActivity {
                     ui.post(() -> {
                         if (id != generation) return;
                         uacPrompt = null;
-                        status.setText(R.string.uac_alert_expired);
+                        hideReconnectStatus(getString(R.string.uac_alert_expired));
                     });
                     return;
                 }
@@ -1864,9 +1899,9 @@ public final class DesktopActivity extends LocalizedActivity {
                         suspendStream();
                         String msg = error instanceof java.io.EOFException ? getString(R.string.session_closed_from_windows) : Remote.explain(this, error);
                         if (windowsStartupFailed && !rebootWaiting) {
-                            status.setText(getString(R.string.manual_reconnect_hint, msg));
+                            showReconnectStatus(getString(R.string.manual_reconnect_hint, msg));
                         } else if (!recovering && Remote.errorMatches(this, error, SERVER_CANCELLED, SERVER_DENIED, SERVER_PAIRING)) {
-                            status.setText(msg);
+                            showReconnectStatus(msg);
                         } else {
                             scheduleReconnect(msg);
                         }
