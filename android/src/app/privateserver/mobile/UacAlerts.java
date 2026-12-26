@@ -34,7 +34,6 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -52,16 +51,22 @@ public final class UacAlerts extends Service {
     private static final String ALERT_CHANNEL = "uac-prompts";
     private static final int MONITOR_ID = 6741, ALERT_ID = 6742, RESULT_ID = 6743;
     private static final String ALERT_ROUTE = "/api/desktop/uac-alerts";
-    /** Longer than one 18-second poll and its retry, so a single slow reply is not reported as a lost laptop. */
-    private static final long SILENT_AFTER_MS = 60_000;
-    /** Brings the monitor back if the phone stopped it. Android allows idle alarms about every nine minutes. */
-    private static final long CHECKUP_MS = 10 * 60_000;
+    /** After a failed request, report a laptop silent once it has not answered for a minute. */
+    private static final long FAILED_SILENT_AFTER_MS = 60_000L;
+    /** Brings the monitor back and drops stale sockets. Android allows idle alarms about every nine minutes. */
+    private static final long CHECKUP_MS = 10 * 60_000L;
+    /** Shorter checkup while a laptop is failing so backoff retries happen promptly. */
+    private static final long RETRY_CHECKUP_MS = 3 * 60_000L;
+    /** Bounds the wake lock to one request/reply exchange so the CPU sleeps between alerts. */
+    private static final long WAKE_LOCK_MS = 8_000L;
 
-    private final Map<String, UacPoll> polls = new HashMap<>();
-    private final Map<String, TailnetAlerts> tailnet = new HashMap<>();
+    // Polling threads read these to describe the laptops while the main thread adds and removes entries.
+    private final Map<String, UacPoll> polls = new ConcurrentHashMap<>();
+    private final Map<String, TailnetAlerts> tailnet = new ConcurrentHashMap<>();
     /** When each laptop last answered. The monitor shows it, so a silent link cannot pass for a working one. */
     private final Map<String, Long> lastContact = new ConcurrentHashMap<>();
     private String monitorText;
+    private long checkupInterval;
     private boolean destroyed;
     private PowerManager.WakeLock awake;
     private ConnectivityManager.NetworkCallback networkWatcher;
@@ -127,25 +132,29 @@ public final class UacAlerts extends Service {
             monitorText = monitorText();
             startForeground(MONITOR_ID, monitorNotification());
         }
-        scheduleCheckup();
         watchNetwork();
         Set<String> uacAddresses = enabledAddresses();
         uacAddresses.retainAll(addresses);
-        stayAwake(!uacAddresses.isEmpty());
         polls.entrySet().removeIf(entry -> {
-            if (uacAddresses.contains(entry.getKey()) && entry.getValue().running()) return false;
+            if (uacAddresses.contains(entry.getKey()) && entry.getValue().loop.running()) return false;
             entry.getValue().close();
             return true;
         });
         tailnet.entrySet().removeIf(entry -> {
-            if (addresses.contains(entry.getKey()) && entry.getValue().running()) return false;
+            if (addresses.contains(entry.getKey()) && entry.getValue().loop.running()) return false;
             entry.getValue().close();
             return true;
         });
+        // The alarm's own wake lock ends with this method; the retries it starts need a few seconds more.
+        pulseWakeLock();
+        for (UacPoll poll : polls.values()) poll.loop.checkUp();
+        for (TailnetAlerts alerts : tailnet.values()) alerts.loop.checkUp();
         for (String address : addresses) {
             if (uacAddresses.contains(address)) polls.computeIfAbsent(address, UacPoll::new);
-            tailnet.computeIfAbsent(address, value -> new TailnetAlerts(this, value, () -> laptopAnswered(value)));
+            tailnet.computeIfAbsent(address, value -> new TailnetAlerts(
+                this, value, this::pulseWakeLock, () -> laptopAnswered(value), this::refreshMonitor));
         }
+        scheduleCheckup(desiredCheckupMs());
         return START_STICKY;
     }
 
@@ -165,25 +174,55 @@ public final class UacAlerts extends Service {
             PendingIntent.FLAG_IMMUTABLE);
     }
 
-    /** Describes the laptop that has been silent the longest. */
-    private String monitorText() {
-        Context strings = AppSettings.localizedContext(this);
-        AppSettings.Laptop quietest = null;
-        long oldest = Long.MAX_VALUE;
+    private boolean isFailing(String address) {
+        UacPoll uac = polls.get(address);
+        if (uac != null && uac.loop.failing()) return true;
+        TailnetAlerts alerts = tailnet.get(address);
+        return alerts != null && alerts.loop.failing();
+    }
+
+    private boolean isSilent(String address, long contact, long now) {
+        if (contact == 0) return false;
+        long limit = isFailing(address) ? FAILED_SILENT_AFTER_MS : LaptopPoll.STALE_AFTER_MS;
+        return now - contact >= limit;
+    }
+
+    private long desiredCheckupMs() {
+        long now = System.currentTimeMillis();
         for (AppSettings.Laptop laptop : AppSettings.laptops()) {
             if (!DeviceAuth.paired(laptop.address)) continue;
             long contact = lastContact.getOrDefault(laptop.address, 0L);
-            if (contact >= oldest) continue;
+            if (isFailing(laptop.address) || isSilent(laptop.address, contact, now)) return RETRY_CHECKUP_MS;
+        }
+        return CHECKUP_MS;
+    }
+
+    /** Describes the laptop that needs attention most, preferring connecting, then silent, then oldest reply. */
+    private String monitorText() {
+        Context strings = AppSettings.localizedContext(this);
+        long now = System.currentTimeMillis();
+        AppSettings.Laptop quietest = null;
+        int bestRank = Integer.MAX_VALUE;
+        long oldest = Long.MAX_VALUE;
+        boolean quietestSilent = false;
+        for (AppSettings.Laptop laptop : AppSettings.laptops()) {
+            if (!DeviceAuth.paired(laptop.address)) continue;
+            long contact = lastContact.getOrDefault(laptop.address, 0L);
+            boolean silent = isSilent(laptop.address, contact, now);
+            int rank = contact == 0 ? 0 : silent ? 1 : 2;
+            if (rank > bestRank || (rank == bestRank && contact >= oldest)) continue;
+            bestRank = rank;
             oldest = contact;
             quietest = laptop;
+            quietestSilent = silent;
         }
         if (quietest == null) return "";
         String name = BidiFormatter.getInstance(strings.getResources().getConfiguration().getLocales().get(0))
             .unicodeWrap(quietest.name);
         if (oldest == 0) return strings.getString(R.string.laptop_alert_connecting, name);
         String time = DateFormat.getTimeFormat(strings).format(new Date(oldest));
-        return strings.getString(System.currentTimeMillis() - oldest < SILENT_AFTER_MS
-            ? R.string.laptop_alert_connected : R.string.laptop_alert_silent, name, time);
+        return strings.getString(quietestSilent
+            ? R.string.laptop_alert_silent : R.string.laptop_alert_connected, name, time);
     }
 
     private void laptopAnswered(String address) {
@@ -193,25 +232,28 @@ public final class UacAlerts extends Service {
 
     private synchronized void refreshMonitor() {
         if (destroyed) return;
+        long desired = desiredCheckupMs();
+        if (desired != checkupInterval) scheduleCheckup(desired);
         String text = monitorText();
         if (text.equals(monitorText)) return;
         monitorText = text;
         getSystemService(NotificationManager.class).notify(MONITOR_ID, monitorNotification());
     }
 
-    private void scheduleCheckup() {
+    private synchronized void scheduleCheckup(long delayMs) {
+        checkupInterval = delayMs;
         getSystemService(AlarmManager.class).setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP,
-            SystemClock.elapsedRealtime() + CHECKUP_MS, restart(this));
+            SystemClock.elapsedRealtime() + delayMs, restart(this));
     }
 
-    /** A Windows prompt closes after two minutes, so a sleeping phone must still hear about it. */
-    private void stayAwake(boolean needed) {
+    /** Timed wake lock for one request/reply exchange so the CPU sleeps while waiting on the socket. */
+    private synchronized void pulseWakeLock() {
+        if (destroyed) return;
         if (awake == null) {
             awake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PrivateRemoteControl:alerts");
             awake.setReferenceCounted(false);
         }
-        if (needed) awake.acquire();
-        else awake.release();
+        awake.acquire(WAKE_LOCK_MS);
     }
 
     /** Moving between Wi-Fi and mobile data leaves the open request waiting on a dead connection. Start a new one. */
@@ -231,13 +273,8 @@ public final class UacAlerts extends Service {
     }
 
     private void reconnect() {
-        List<HttpURLConnection> open = new ArrayList<>();
-        for (UacPoll poll : polls.values()) {
-            HttpURLConnection request = poll.connection;
-            if (request != null) open.add(request);
-        }
-        // Closing a TLS connection may write to the network, which Android refuses on the main thread.
-        new Thread(() -> open.forEach(HttpURLConnection::disconnect), "uac-reconnect").start();
+        for (UacPoll poll : polls.values()) poll.loop.reconnect();
+        for (TailnetAlerts alerts : tailnet.values()) alerts.loop.reconnect();
     }
 
     private void updateChannels() {
@@ -256,53 +293,24 @@ public final class UacAlerts extends Service {
     private final class UacPoll {
         private final Map<String, Stage> shown = new HashMap<>();
         private final Remote remote;
-        private final Thread worker;
+        private final LaptopPoll loop;
         private volatile boolean closed;
-        private volatile HttpURLConnection connection;
 
         UacPoll(String address) {
             remote = new Remote(address);
-            worker = new Thread(this::poll, "uac-alerts");
-            worker.start();
-        }
-
-        boolean running() { return worker.isAlive(); }
-
-        private void poll() {
-            String cursor = "";
-            while (!closed && allowed(UacAlerts.this) && enabled(remote.base) && DeviceAuth.paired(remote.base)) {
-                HttpURLConnection request = null;
-                long retry = 0;
-                try {
-                    request = remote.connection("GET", ALERT_ROUTE + "?after=" + Uri.encode(cursor));
-                    connection = request;
-                    if (closed) return;
-                    int status = request.getResponseCode();
-                    laptopAnswered(remote.base);
-                    if (status == 403) {
-                        showAlerts(new JSONArray());
-                        cursor = "";
-                        retry = 20_000L;
-                    } else {
-                        Remote.requireOk(request);
-                        try (InputStream body = request.getInputStream()) {
-                            JSONObject result = new JSONObject(Remote.read(body, 32768));
-                            cursor = result.getString("cursor");
-                            showAlerts(result.getJSONArray("alerts"));
-                        }
+            loop = new LaptopPoll(remote, "uac-alerts", ALERT_ROUTE, 32768, false, UacAlerts.this::pulseWakeLock,
+                new LaptopPoll.Callbacks() {
+                    @Override public boolean active() {
+                        return allowed(UacAlerts.this) && enabled(remote.base) && DeviceAuth.paired(remote.base);
                     }
-                } catch (Exception error) {
-                    retry = 5000L;
-                    refreshMonitor();
-                } finally {
-                    connection = null;
-                    if (request != null) request.disconnect();
-                }
-                if (retry > 0) {
-                    try { Thread.sleep(retry); }
-                    catch (InterruptedException stopped) { return; }
-                }
-            }
+                    @Override public void onReply(JSONObject body) throws Exception {
+                        showAlerts(body.getJSONArray("alerts"));
+                    }
+                    @Override public void onClear() { showAlerts(new JSONArray()); }
+                    @Override public void onAnswered() { laptopAnswered(remote.base); }
+                    @Override public void onFailed() { refreshMonitor(); }
+                    @Override public void onClose() { clearNotifications(); }
+                });
         }
 
         private void showAlerts(JSONArray alerts) {
@@ -349,11 +357,12 @@ public final class UacAlerts extends Service {
             shown.put(id, next);
         }
 
-        synchronized void close() {
+        void close() {
             closed = true;
-            worker.interrupt();
-            HttpURLConnection request = connection;
-            if (request != null) request.disconnect();
+            loop.close();
+        }
+
+        private synchronized void clearNotifications() {
             NotificationManager notifications = getSystemService(NotificationManager.class);
             for (String id : shown.keySet()) notifications.cancel(tag(remote.base, id), ALERT_ID);
             shown.clear();
@@ -554,10 +563,12 @@ public final class UacAlerts extends Service {
     }
 
     @Override public void onDestroy() {
-        synchronized (this) { destroyed = true; }
+        synchronized (this) {
+            destroyed = true;
+            if (awake != null && awake.isHeld()) awake.release();
+        }
         getSystemService(AlarmManager.class).cancel(restart(this));
         if (networkWatcher != null) getSystemService(ConnectivityManager.class).unregisterNetworkCallback(networkWatcher);
-        if (awake != null) awake.release();
         for (UacPoll poll : polls.values()) poll.close();
         for (TailnetAlerts poll : tailnet.values()) poll.close();
         super.onDestroy();

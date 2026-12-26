@@ -37,6 +37,7 @@ public final class UacAlertProbe extends Instrumentation {
             check("alerts come back after the phone restarts", this::comesBackAfterRestart);
             check("a swiped-away monitor comes back", this::monitorComesBack);
             check("the monitor says when the laptop went silent", this::monitorTellsTheTruth);
+            check("the wake lock has a timeout and releases itself", this::wakeLockHasTimeout);
         } catch (Throwable error) {
             failed = true;
             report.append(android.util.Log.getStackTraceString(error));
@@ -159,14 +160,63 @@ public final class UacAlertProbe extends Instrumentation {
         Field contacts = service.getClass().getDeclaredField("lastContact");
         contacts.setAccessible(true);
         @SuppressWarnings("unchecked") Map<String, Long> last = (Map<String, Long>) contacts.get(service);
-        last.put(LAPTOP, System.currentTimeMillis() - 5 * 60_000);
         Method refresh = service.getClass().getDeclaredMethod("refreshMonitor");
         refresh.setAccessible(true);
+
+        // Healthy long poll is not silent yet at 2 minutes (limit is WAIT + 60 s = 5 minutes).
+        last.put(LAPTOP, System.currentTimeMillis() - 2 * 60_000L);
+        refresh.invoke(service);
+        String waiting = monitorText();
+        require(state(connected).equals(state(waiting)), "a healthy waiting laptop must stay connected at 2 minutes");
+
+        // A failing laptop turns silent after 60 seconds.
+        Field pollsField = service.getClass().getDeclaredField("polls");
+        pollsField.setAccessible(true);
+        @SuppressWarnings("unchecked") Map<String, Object> polls = (Map<String, Object>) pollsField.get(service);
+        Object previousPoll = polls.put(LAPTOP, poll);
+        Field loopField = poll.getClass().getDeclaredField("loop");
+        loopField.setAccessible(true);
+        Object loop = loopField.get(poll);
+        Field failingField = loop.getClass().getDeclaredField("failing");
+        failingField.setAccessible(true);
+        failingField.setBoolean(loop, true);
+        String failedSilent;
+        try {
+            last.put(LAPTOP, System.currentTimeMillis() - 65_000L);
+            refresh.invoke(service);
+            failedSilent = monitorText();
+        } finally {
+            failingField.setBoolean(loop, false);
+            if (previousPoll == null) polls.remove(LAPTOP);
+            else polls.put(LAPTOP, previousPoll);
+        }
+
+        // Healthy laptop turns silent once it passes WAIT + 60 s.
+        last.put(LAPTOP, System.currentTimeMillis() - 6 * 60_000L);
         refresh.invoke(service);
         String silent = monitorText();
         report.append("connected: ").append(connected).append("\nsilent: ").append(silent).append('\n');
         require(connected.contains("Probe laptop") && silent.contains("Probe laptop"), "the monitor must name the laptop");
-        require(!connected.equals(silent), "a silent laptop must not look connected");
+        require(!state(connected).equals(state(failedSilent)), "a failing laptop must look silent after 60 seconds");
+        require(!state(connected).equals(state(silent)), "a silent laptop must not look connected");
+    }
+
+    private void wakeLockHasTimeout() throws Exception {
+        for (Method method : service.getClass().getDeclaredMethods()) {
+            require(!"stayAwake".equals(method.getName()), "permanent stayAwake wake lock must be removed");
+        }
+        Method pulse = service.getClass().getDeclaredMethod("pulseWakeLock");
+        pulse.setAccessible(true);
+        pulse.invoke(service);
+        Field field = service.getClass().getDeclaredField("awake");
+        field.setAccessible(true);
+        PowerManager.WakeLock lock = (PowerManager.WakeLock) field.get(service);
+        require(lock != null && lock.isHeld(), "pulseWakeLock must acquire the wake lock");
+        long deadline = SystemClock.elapsedRealtime() + 10_500L;
+        while (lock.isHeld() && SystemClock.elapsedRealtime() < deadline) {
+            SystemClock.sleep(250);
+        }
+        require(!lock.isHeld(), "wake lock must have a timeout and release itself");
     }
 
     private Notification monitor() {
@@ -184,6 +234,9 @@ public final class UacAlertProbe extends Instrumentation {
         SystemClock.sleep(500);
         return String.valueOf(monitor().extras.getCharSequence(Notification.EXTRA_TEXT));
     }
+
+    /** What the monitor says before the laptop's name. The time after it differs whatever the state is. */
+    private static String state(String text) { return text.substring(0, text.indexOf("Probe laptop")); }
 
     private boolean monitoring() {
         // Android may hold back the monitor's own notification for ten seconds, so ask for the service itself.

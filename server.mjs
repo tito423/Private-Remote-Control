@@ -15,6 +15,7 @@ import { makeAuth } from './auth.mjs'
 import { protectLocalState, readLocalConfig } from './config.mjs'
 import { startAdminChannel } from './admin.mjs'
 import { makeTailnetLock } from './tailnet-lock.mjs'
+import { waitMs } from './long-poll.mjs'
 import { isPhoneRelayPath, makePhoneRelay } from './phone-relay.mjs'
 import { startScheduledServer } from './desktop/boot-server.mjs'
 
@@ -187,6 +188,7 @@ export async function serve(config, {
       desktop?.terminateByDevice(deviceId, reason)
       phoneRelay?.invalidate(deviceId, reason)
       uacAlerts.invalidate(deviceId)
+      tailnetLock.invalidate(deviceId)
     },
   })
   const identity = await auth.ensureServerIdentity()
@@ -332,15 +334,18 @@ export async function serve(config, {
         throw failure(403, 'اتصل من شبكة تيل سكيل الخاصة.')
       }
 
+      const isLongPollRoute = request.method === 'GET' && (url.pathname === '/api/desktop/uac-alerts' || url.pathname === '/api/tailnet/pending')
       const authCtx = await auth.authenticateRequest(request, url, {
         allowLegacy,
         requireDesktopKeyIfLegacy: isDesktopRoute,
+        deferNextNonce: isLongPollRoute,
         requireSignature: production || isPhoneRoute || isTailnetRoute || url.pathname === '/api/laptop-name' || url.pathname === '/api/thumb' || url.pathname === '/api/desktop/uac-alerts' ||
           url.pathname.startsWith('/api/desktop/uac-alerts/') || ['/api/desktop/resume', '/api/desktop/end'].includes(url.pathname) ||
           (url.pathname === '/api/desktop/ping' && url.searchParams.has('lease')),
       })
       const trusted = authCtx.device?.trusted === true
       const extraHeaders = authCtx.nextNonce ? { 'X-Auth-Next-Nonce': authCtx.nextNonce } : {}
+      const replyNonceHeaders = () => ({ 'X-Auth-Next-Nonce': auth.issueNextNonce() })
 
       if (isPhoneRoute) {
         await phoneRelay.route({ request, response, url, privateNetwork, authCtx, json, readJson })
@@ -350,7 +355,11 @@ export async function serve(config, {
       if (isTailnetRoute) {
         if (!trusted || authCtx.device.platform !== 'android') throw failure(403, 'الطلب ده متاح لموبايل موثوق فقط.')
         if (request.method === 'GET' && url.pathname === '/api/tailnet/pending') {
-          return json(response, tailnetLock.pending(), 200, extraHeaders)
+          const result = await tailnetLock.read(authCtx.device.id, url.searchParams.get('after'), response, waitMs(url))
+          if (!result || response.destroyed) return
+          const live = await auth.getDeviceById(authCtx.device.id)
+          if (!live?.trusted || live.platform !== 'android') throw failure(403, 'الطلب ده متاح لموبايل موثوق فقط.')
+          return json(response, result, 200, replyNonceHeaders())
         }
         if (request.method === 'POST' && url.pathname === '/api/tailnet/sign') {
           const deviceId = authCtx.device.id
@@ -446,8 +455,8 @@ export async function serve(config, {
 
       if (isDesktopRoute) {
         if (request.method === 'GET' && url.pathname === '/api/desktop/uac-alerts') {
-          const alerts = await uacAlerts.read(authCtx.device, url.searchParams.get('after'), response)
-          if (alerts && !response.destroyed) json(response, alerts, 200, extraHeaders)
+          const alerts = await uacAlerts.read(authCtx.device, url.searchParams.get('after'), response, waitMs(url))
+          if (alerts && !response.destroyed) json(response, alerts, 200, replyNonceHeaders())
           return
         }
         if (request.method === 'GET' && url.pathname === '/api/desktop/uac-alerts/image') {

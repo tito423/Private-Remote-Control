@@ -371,11 +371,15 @@ test('Tailnet Lock approvals are explicit, signed, trusted, matched to fresh fil
   const listed = await phone.request('/api/tailnet/pending')
   assert.equal(listed.status, 200)
   assert.equal(listed.data.canSign, true)
+  assert.equal(typeof listed.data.cursor, 'string')
+  assert.ok(listed.data.cursor.length > 0)
   assert.deepEqual(listed.data.peers[0], {
     name: 'new-laptop.example.ts.net', os: 'windows', nodeKey: node, tailscaleIPs: [[100, 64, 0, 42].join('.')],
   })
   assert.equal(listed.data.peers[2].nodeKey, stale)
-  assert.deepEqual((await admin('GET', '/admin/tailnet/pending')).data, listed.data)
+  const adminPending = (await admin('GET', '/admin/tailnet/pending')).data
+  assert.equal('cursor' in adminPending, false)
+  assert.deepEqual(adminPending, { canSign: listed.data.canSign, peers: listed.data.peers })
   const viewing = await phone.request('/api/desktop/stream?monitor=0&quality=1&viewOnly=1', 'GET', null, true)
   try {
     assert.equal(viewing.status, 200)
@@ -408,6 +412,79 @@ test('Tailnet Lock approvals are explicit, signed, trusted, matched to fresh fil
   assert.ok(approvals.some((item) => item.meta.deviceName === 'Windows (local admin)' &&
     item.meta.peerName === 'second.example.ts.net' && item.meta.nodeKeyPrefix === second.slice(0, 16)))
   assert.ok(!JSON.stringify(approvals).includes(node))
+})
+
+
+test('long-poll tailnet cursor wakes on change, replaces older waiter with 409, issues fresh nonce, and re-checks trust', async (t) => {
+  const signer = 'tlpub:' + '1'.repeat(64)
+  const node = 'nodekey:' + '2'.repeat(64)
+  let peers = [{ Name: 'box.example.ts.net.', OS: 'windows', NodeKey: node, TailscaleIPs: [] }]
+  const { port, pipePath, adminSecret } = await startStrictServer(t, {
+    auth: { nonceTtlMs: 250 },
+    tailnetCommand: async (args) => {
+      if (args[1] === 'status') {
+        return JSON.stringify({ Enabled: true, PublicKey: signer, TrustedKeys: [{ Public: signer.slice(6) }], FilteredPeers: peers })
+      }
+      return ''
+    },
+  })
+  const admin = (method, route, body) => adminRequest(pipePath, adminSecret, method, route, body)
+  const device = generateDevice()
+  const { data: { code } } = await admin('POST', '/admin/pair/create', { trustOnPair: true })
+  const paired = await loopbackTailscaleRequest({
+    port, method: 'POST', reqPath: '/api/auth/pair',
+    body: { code, publicKey: device.publicKeyPem, platform: 'android', deviceName: 'Long-poll phone' },
+  })
+  assert.equal(paired.status, 200)
+  const { deviceId } = paired.data
+  const signed = async (reqPath, nonce) => {
+    const useNonce = nonce ?? (await loopbackTailscaleRequest({ port, method: 'POST', reqPath: '/api/auth/challenge' })).data.nonce
+    return signAndSend({ port, deviceId, device, reqPath, nonce: useNonce })
+  }
+  const signedPost = async (reqPath, body) => {
+    const { data: { nonce } } = await loopbackTailscaleRequest({ port, method: 'POST', reqPath: '/api/auth/challenge' })
+    return signAndSend({ port, deviceId, device, method: 'POST', reqPath, body, nonce })
+  }
+
+  // Without `after`, answers immediately with a cursor.
+  const first = await signed('/api/tailnet/pending?wait=1')
+  assert.equal(first.status, 200)
+  assert.equal(first.data.canSign, true)
+  assert.equal(first.data.peers.length, 1)
+  const cursor1 = first.data.cursor
+  assert.ok(cursor1)
+
+  // With matching `after`, waits longer than nonceTtlMs (250 ms) and still returns a valid next nonce.
+  const waitStarted = Date.now()
+  const timedOut = await signed(`/api/tailnet/pending?after=${encodeURIComponent(cursor1)}&wait=1`, first.headers['x-auth-next-nonce'])
+  assert.equal(timedOut.status, 200)
+  assert.ok(Date.now() - waitStarted >= 850)
+  assert.equal(timedOut.data.cursor, cursor1)
+  const freshNonce = timedOut.headers['x-auth-next-nonce']
+  assert.ok(freshNonce)
+  const reused = await signed('/api/info', freshNonce)
+  assert.equal(reused.status, 200)
+
+  // Second waiting request from the same device replaces the first with 409 and survives.
+  const olderWait = signed(`/api/tailnet/pending?after=${encodeURIComponent(cursor1)}&wait=5`)
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  const newerWait = signed(`/api/tailnet/pending?after=${encodeURIComponent(cursor1)}&wait=5`)
+  const olderResult = await olderWait
+  assert.equal(olderResult.status, 409)
+
+  // Signing wakes the surviving waiter immediately with a new cursor and empty peers.
+  assert.equal((await signedPost('/api/tailnet/sign', { nodeKey: node })).status, 200)
+  const woken = await newerWait
+  assert.equal(woken.status, 200)
+  assert.notEqual(woken.data.cursor, cursor1)
+  assert.deepEqual(woken.data.peers, [])
+
+  // Removing trust during a wait wakes and returns 403.
+  const trustWait = signed(`/api/tailnet/pending?after=${encodeURIComponent(woken.data.cursor)}&wait=5`)
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  assert.equal((await admin('POST', '/admin/devices/' + deviceId + '/trust', { trusted: false })).status, 200)
+  assert.equal((await trustWait).status, 403)
+  assert.equal((await signed('/api/tailnet/pending')).status, 403)
 })
 
 

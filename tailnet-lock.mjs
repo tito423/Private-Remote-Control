@@ -1,8 +1,10 @@
 import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { isIP } from 'node:net'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { failure } from './files.mjs'
+import { DEFAULT_WAIT_MS, makeLongPoll } from './long-poll.mjs'
 
 const nodeKeyPattern = /^nodekey:[0-9a-f]{64}$/
 const signingKeyPattern = /^tlpub:[0-9a-f]{64}$/
@@ -40,6 +42,20 @@ export function makeTailnetLock({ audit, run = runTailscale, enabled }) {
   let refreshing = null
   const signing = new Set()
   const signed = new Set()
+  const polls = makeLongPoll()
+  const serverId = randomUUID()
+  let revision = 0
+  let lastSnapshot = JSON.stringify(pending())
+
+  const cursor = () => serverId + ':' + revision
+
+  function notifyIfChanged() {
+    const snapshot = JSON.stringify(pending())
+    if (snapshot === lastSnapshot) return
+    lastSnapshot = snapshot
+    revision++
+    polls.wakeAll()
+  }
 
   function refresh() {
     if (!enabled) return Promise.resolve(null)
@@ -49,6 +65,7 @@ export function makeTailnetLock({ audit, run = runTailscale, enabled }) {
       try { next = parseStatus(await run(['lock', 'status', '--json'])) } catch {}
       if (next) for (const nodeKey of signed) if (!next.peers.has(nodeKey)) signed.delete(nodeKey)
       state = next
+      notifyIfChanged()
       return next
     })().finally(() => { refreshing = null })
     return refreshing
@@ -56,6 +73,18 @@ export function makeTailnetLock({ audit, run = runTailscale, enabled }) {
 
   function pending() {
     return { canSign: state !== null, peers: state ? [...state.peers.values()].filter((peer) => !signed.has(peer.nodeKey)) : [] }
+  }
+
+  function invalidate(deviceId) {
+    polls.wake(deviceId)
+  }
+
+  async function read(deviceId, after, response, ms = DEFAULT_WAIT_MS) {
+    if (after === cursor() && !response.destroyed) {
+      await polls.wait(deviceId, response, ms)
+    }
+    if (response.destroyed) return null
+    return { cursor: cursor(), ...pending() }
   }
 
   async function sign(nodeKey, approver, authorize = async () => {}) {
@@ -70,6 +99,7 @@ export function makeTailnetLock({ audit, run = runTailscale, enabled }) {
       try { await run(['lock', 'sign', nodeKey, current.key]) }
       catch { throw failure(502, 'تيل سكيل ما أكدش التوقيع.') }
       signed.add(nodeKey)
+      notifyIfChanged()
       audit.log('security', 'info', 'تمت الموافقة على توقيع جهاز في تيل سكيل.', {
         action: 'tailnet-sign', ...approver, peerName: peer.name, nodeKeyPrefix: nodeKey.slice(0, 16),
       })
@@ -84,8 +114,11 @@ export function makeTailnetLock({ audit, run = runTailscale, enabled }) {
     void refresh()
     const timer = setInterval(refresh, 10_000)
     timer.unref()
-    return () => clearInterval(timer)
+    return () => {
+      clearInterval(timer)
+      polls.wakeAll()
+    }
   }
 
-  return { pending, sign, watch }
+  return { pending, read, sign, invalidate, watch }
 }

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { failure } from '../files.mjs'
+import { DEFAULT_WAIT_MS, makeLongPoll } from '../long-poll.mjs'
 import { answerUacPrompt, readUacSnapshot } from './session-host.mjs'
 
 const isPromptId = (id) => typeof id === 'string' && id.length === 32 && /^[0-9a-f]+$/.test(id)
@@ -23,7 +24,7 @@ function readImage(item) {
 export function makeUacAlerts({ auth, audit, isViewOnly, submitAnswer = answerUacPrompt, readSnapshot = readUacSnapshot,
   pictureWaitMs = PICTURE_WAIT_MS }) {
   const active = new Map()
-  const polls = new Map()
+  const polls = makeLongPoll()
   const serverId = randomUUID()
   let revision = 0
   let generation
@@ -35,7 +36,7 @@ export function makeUacAlerts({ auth, audit, isViewOnly, submitAnswer = answerUa
 
   function changed() {
     revision++
-    for (const wake of polls.values()) wake()
+    polls.wakeAll()
   }
 
   function auditViewer(prompt, phase, session) {
@@ -163,28 +164,16 @@ export function makeUacAlerts({ auth, audit, isViewOnly, submitAnswer = answerUa
 
   function invalidate(deviceId) {
     for (const prompt of active.values()) prompt.recipients.delete(deviceId)
-    polls.get(deviceId)?.()
+    polls.wake(deviceId)
   }
 
-  async function read(device, after, response) {
+  async function read(device, after, response, ms = DEFAULT_WAIT_MS) {
     function canReceive() {
       return eligiblePhone(device) && !isViewOnly(device.id)
     }
     if (!canReceive()) throw failure(403, 'تنبيهات صلاحية المسؤول للموبايلات الموثوقة في وضع التحكم بس.')
     if (after === serverId + ':' + revision && !response.destroyed) {
-      if (polls.has(device.id)) throw failure(409, 'في طلب تنبيهات مفتوح بالفعل.')
-      await new Promise((resolve) => {
-        const done = () => {
-          clearTimeout(timer)
-          polls.delete(device.id)
-          response.off('close', done)
-          resolve()
-        }
-        const timer = setTimeout(done, 18_000)
-        timer.unref()
-        response.once('close', done)
-        polls.set(device.id, done)
-      })
+      await polls.wait(device.id, response, ms)
     }
     if (response.destroyed) return
     device = await auth.getDeviceById(device.id)

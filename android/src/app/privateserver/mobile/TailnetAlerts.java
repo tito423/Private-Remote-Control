@@ -33,56 +33,31 @@ final class TailnetAlerts {
     private static final int ALERT_ID = 6751, RESULT_ID = 6752;
     private final Context context;
     private final Remote remote;
-    private final Runnable answered;
-    private final Thread worker;
+    final LaptopPoll loop;
     private final Set<String> shown = new HashSet<>();
     private volatile boolean closed;
-    private volatile HttpURLConnection connection;
 
-    TailnetAlerts(Context context, String address, Runnable answered) {
+    TailnetAlerts(Context context, String address, Runnable pulseWakeLock, Runnable answered, Runnable failed) {
         this.context = context;
-        this.answered = answered;
         remote = new Remote(address);
-        worker = new Thread(this::poll, "tailnet-alerts");
-        worker.start();
+        loop = new LaptopPoll(remote, "tailnet-alerts", "/api/tailnet/pending", 512 * 1024, true, pulseWakeLock,
+            new LaptopPoll.Callbacks() {
+                @Override public boolean active() {
+                    return UacAlerts.allowed(context) && DeviceAuth.paired(remote.base);
+                }
+                @Override public void onReply(JSONObject body) throws Exception {
+                    show(body.optBoolean("canSign") ? body.getJSONArray("peers") : new JSONArray());
+                }
+                @Override public void onClear() { show(new JSONArray()); }
+                @Override public void onAnswered() { answered.run(); }
+                @Override public void onFailed() { failed.run(); }
+                @Override public void onClose() { clearNotifications(); }
+            });
     }
 
     static void createChannel(Context context, Context strings) {
         context.getSystemService(NotificationManager.class).createNotificationChannel(new NotificationChannel(
             CHANNEL, strings.getString(R.string.tailnet_alert_channel), NotificationManager.IMPORTANCE_HIGH));
-    }
-
-    boolean running() { return worker.isAlive(); }
-
-    private void poll() {
-        while (!closed && UacAlerts.allowed(context) && DeviceAuth.paired(remote.base)) {
-            HttpURLConnection request = null;
-            long delay = 10_000;
-            try {
-                request = remote.connection("GET", "/api/tailnet/pending");
-                connection = request;
-                if (closed) return;
-                int status = request.getResponseCode();
-                answered.run();
-                if (status == 403 || status == 404) {
-                    show(new JSONArray());
-                    delay = 30_000;
-                } else {
-                    Remote.requireOk(request);
-                    try (InputStream body = request.getInputStream()) {
-                        JSONObject result = new JSONObject(Remote.read(body, 512 * 1024));
-                        show(result.optBoolean("canSign") ? result.getJSONArray("peers") : new JSONArray());
-                    }
-                }
-            } catch (Exception unavailable) {
-                delay = 30_000;
-            } finally {
-                connection = null;
-                if (request != null) request.disconnect();
-            }
-            try { Thread.sleep(delay); }
-            catch (InterruptedException stopped) { break; }
-        }
     }
 
     private synchronized void show(JSONArray peers) {
@@ -257,11 +232,12 @@ final class TailnetAlerts {
         }
     }
 
-    synchronized void close() {
+    void close() {
         closed = true;
-        worker.interrupt();
-        HttpURLConnection request = connection;
-        if (request != null) request.disconnect();
+        loop.close();
+    }
+
+    private synchronized void clearNotifications() {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         for (String tag : shown) manager.cancel(tag, ALERT_ID);
         shown.clear();

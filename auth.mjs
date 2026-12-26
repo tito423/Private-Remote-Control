@@ -514,7 +514,7 @@ export function makeAuth({
     return entry
   }
 
-  async function verifySignedRequest({ method, pathWithQuery, deviceId, nonce, timestamp, signature }) {
+  async function verifySignedRequest({ method, pathWithQuery, deviceId, nonce, timestamp, signature, deferNextNonce = false }) {
     if (typeof deviceId !== 'string' || !deviceId
       || typeof nonce !== 'string' || !nonce
       || typeof signature !== 'string' || !signature) {
@@ -577,8 +577,9 @@ export function makeAuth({
     }
 
     touchLastSeen(device.id)
-    const next = issueNonce()
-    return { device, nextNonce: next.nonce, legacy: false }
+    // Long-poll routes issue the next nonce when sending the reply so it has not expired after a long wait.
+    const nextNonce = deferNextNonce ? null : issueNonce().nonce
+    return { device, nextNonce, legacy: false }
   }
 
   async function verifyLegacyDesktopKey(value) {
@@ -664,7 +665,7 @@ export function makeAuth({
     return { ok: true, id: deviceId }
   }
 
-  async function authenticateRequest(request, url, { allowLegacy = false, requireDesktopKeyIfLegacy = false, requireSignature = false } = {}) {
+  async function authenticateRequest(request, url, { allowLegacy = false, requireDesktopKeyIfLegacy = false, requireSignature = false, deferNextNonce = false } = {}) {
     const hasSignedHeaders = Boolean(
       request.headers['x-auth-signature']
       || request.headers['x-auth-nonce']
@@ -678,6 +679,7 @@ export function makeAuth({
         nonce: request.headers['x-auth-nonce'],
         timestamp: request.headers['x-auth-timestamp'],
         signature: request.headers['x-auth-signature'],
+        deferNextNonce,
       })
     }
     if (requireSignature) throw failure(403, 'توقيع الجهاز مطلوب.')
@@ -707,6 +709,7 @@ export function makeAuth({
   return {
     ensureServerIdentity,
     issueChallenge,
+    issueNextNonce: () => issueNonce().nonce,
     createAdminPairingCode,
     cancelPairingCode,
     getPairingStatus,
