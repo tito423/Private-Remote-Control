@@ -33,14 +33,18 @@ public partial class MainWindow : Window
     private bool _cleanedUp;
     private string _currentLang = "ar";
 
-    public MainWindow(AppLaunchOptions options)
+    public MainWindow(AppLaunchOptions options, ClientStore store, DeviceIdentity identity)
     {
         InitializeComponent();
         FitToWorkArea();
         _options = options;
-        _admin = new AdminPipeClient(options.ProjectDir, options.AdminChannelOverride);
-        _store = new ClientStore(options.StoreDirOverride);
-        _identity = DeviceIdentity.OpenOrCreate();
+        var installedApp = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Private Remote Control");
+        bool installed = string.Equals(Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory),
+            Path.Combine(installedApp, "windows"), StringComparison.OrdinalIgnoreCase);
+        _admin = new AdminPipeClient(options.ProjectDir, options.AdminChannelOverride, installed);
+        _store = store;
+        _identity = identity;
         _currentLang = options.InitialLang ?? _store.Load().Preferences.Language;
 
         _bridge = new HostBridge(

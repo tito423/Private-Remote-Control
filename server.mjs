@@ -10,9 +10,9 @@ import { credentialsFile, makeDrive } from './drive.mjs'
 import { makeDesktop, watchWindowsSignInPower } from './desktop/desktop.mjs'
 import { makeUacAlerts, watchUacAlerts } from './desktop/uac-alerts.mjs'
 import { makeMedia } from './media.mjs'
-import { makeAudit } from './audit.mjs'
+import { createServiceAclProtector, makeAudit, useServiceInheritance } from './audit.mjs'
 import { makeAuth } from './auth.mjs'
-import { protectLocalState, readLocalConfig } from './config.mjs'
+import { protectLocalState, readLocalConfig, serviceConfig } from './config.mjs'
 import { startAdminChannel } from './admin.mjs'
 import { makeTailnetLock } from './tailnet-lock.mjs'
 import { waitMs } from './long-poll.mjs'
@@ -155,6 +155,7 @@ async function streamFile(request, response, files, root, relative, download, { 
 
 export async function serve(config, {
   configPath = null, uacSnapshot, uacAnswer, tailnetCommand, production = false, beforeLogon = false, useWindowsDesktop = true,
+  serviceAdmin,
 } = {}) {
   const startedAt = Date.now()
   const audit = makeAudit()
@@ -207,6 +208,7 @@ export async function serve(config, {
     approvalTimeoutMs: config.desktop?.approvalTimeoutMs ?? 30_000,
     hasExternalStopBar: () => Boolean(admin?.hasExternalStopBar()),
     testMode: !useWindowsDesktop || Boolean(config.demo && config.desktop?.test),
+    systemService: Boolean(serviceAdmin),
     onSecureViewer: uacAlerts.setViewer,
     onSecureInput: uacAlerts.control,
     onViewOnly: uacAlerts.invalidate,
@@ -491,7 +493,7 @@ export async function serve(config, {
           return json(response, config.desktop.windows, 200, extraHeaders)
         }
         if (request.method === 'GET' && url.pathname === '/api/desktop/screens') {
-          if (beforeLogon && authCtx.nextNonce && trusted && await desktop.available()) {
+          if ((beforeLogon || serviceAdmin) && authCtx.nextNonce && trusted && await desktop.available()) {
             // The background server does not share the console's monitor list.
             return json(response, [{ id: -1, width: 0, height: 0, x: 0, y: 0, primary: true }], 200, extraHeaders)
           }
@@ -695,11 +697,13 @@ export async function serve(config, {
       production,
       tailnetLock,
       startedAt,
+      serviceAdmin,
     })
     app.admin = admin
     const origClose = app.close.bind(app)
     app.close = (cb) => {
-      admin.close().catch(() => {}).finally(() => origClose(cb))
+      const webClosed = new Promise((resolve) => origClose(resolve))
+      Promise.all([webClosed, admin.close().catch(() => {})]).then(([error]) => cb?.(error))
       return app
     }
   }
@@ -729,21 +733,86 @@ export async function serve(config, {
   return app
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const beforeLogon = process.argv[2] === '--before-logon'
-  const filename = path.resolve(process.argv[beforeLogon ? 3 : 2] ?? path.join(directory, 'config.local.json'))
-  const config = await readLocalConfig(filename)
-  await protectLocalState(filename, config)
+export function serverOptions(args) {
+  const service = args[0] === '--service'
+  const beforeLogon = args[0] === '--before-logon'
+  if (service && (args.length !== 2 || !path.isAbsolute(args[1]) || args[1].startsWith('--'))) {
+    throw new Error('--service requires one explicit absolute configuration path.')
+  }
+  const filename = path.resolve(args[service || beforeLogon ? 1 : 0] ?? path.join(directory, 'config.local.json'))
+  return { service, beforeLogon, filename }
+}
+
+export function startServerMode({ service, start, runtime, beforeLogon, scheduled = startScheduledServer }) {
+  return service ? start() : scheduled({ start, runtime, beforeLogon })
+}
+
+function superviseShutdown(shutdown) {
+  let stopping = false
+  const stop = async () => {
+    if (stopping) return
+    stopping = true
+    await shutdown()
+  }
+  // Windows has no graceful SIGTERM for a console-less child. The native host
+  // closes the only writer of this private stdin pipe on Stop or Shutdown.
+  process.stdin.once('end', stop)
+  process.stdin.resume()
+  process.once('SIGTERM', stop)
+  process.once('SIGINT', stop)
+}
+
+async function runServer(options) {
+  const { service, beforeLogon, filename } = options
+  let config
+  let serviceAdmin
+  if (service) {
+    const { PRC_SERVICE_ROOT: root, PRC_SERVICE_DATA: data, PRC_SERVICE_OWNER: ownerSid,
+      PRC_ADMIN_FRONTEND: frontend, PRC_ADMIN_BACKEND: backend } = process.env
+    if (process.platform !== 'win32' || !root || !data || !/^prc-[a-f0-9]{32}$/.test(frontend ?? '') ||
+        !/^prc-[a-f0-9]{32}$/.test(backend ?? '')) throw new Error('Start service mode with the installed native host.')
+    const allowed = [path.join(data, '..', 'config.local.json'), path.join(root, 'app', 'config.local.json')]
+    if (!allowed.some((candidate) => candidate.toLowerCase() === filename.toLowerCase())) {
+      throw new Error('Service configuration path is outside the installed roots.')
+    }
+    config = serviceConfig(await readLocalConfig(filename), { root, data, ownerSid })
+    const protect = createServiceAclProtector()
+    await protectLocalState(filename, config, { service, protect })
+    serviceAdmin = { frontend, backend, protectConfig: (next) => protect(next, { ownerSid, ownerRead: true }) }
+    useServiceInheritance()
+  } else {
+    config = await readLocalConfig(filename)
+    await protectLocalState(filename, config)
+  }
   const drivePath = config.driveCredentials ?? credentialsFile()
   config.excluded = [...(config.excluded ?? []), directory, ...(drivePath ? [path.dirname(drivePath)] : [])]
   if (config.device === 'hostname') config.device = os.hostname()
-  await startScheduledServer({
+  const app = await startServerMode({
+    service,
     runtime: config.runtime,
     beforeLogon,
     async start() {
-      const app = await serve(config, { configPath: filename, beforeLogon, production: true })
+      const app = await serve(config, { configPath: filename, beforeLogon, production: true, serviceAdmin })
       console.log('Private Remote Control listening on port ' + config.port + (beforeLogon ? ' (before logon)' : ''))
       return app
     },
   })
+  if (service) superviseShutdown(async () => {
+    // Stop accepting requests and cancel long polls/streams that would otherwise
+    // delay shutdown indefinitely. The Job Object is the final bounded fallback.
+    const closed = new Promise((resolve) => app.close(resolve))
+    app.closeAllConnections()
+    await closed
+    process.stdin.pause()
+  })
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    await runServer(serverOptions(process.argv.slice(2)))
+  } catch (error) {
+    if (process.argv[2] !== '--service') throw error
+    console.error('Private Remote Control service startup failed.')
+    process.exit(1)
+  }
 }

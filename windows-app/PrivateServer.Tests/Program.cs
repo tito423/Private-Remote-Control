@@ -42,6 +42,8 @@ internal static class Program
         await RunTest("16. Chat allows 500 UTF-16 units and rejects overlong or blank messages", TestChatLimit);
         await RunTest("17. RDP profile flags respect trust and audio preferences with strict authentication", TestRdpProfile);
         await RunTest("18. Tailnet URLs use port 10000 when the port is omitted", TestDefaultTailnetPort);
+        await RunTest("19. Startup retries a locked key store and uses the original result", TestIdentityStartupRetry);
+        await RunTest("20. Startup closes on a locked key store and propagates unrelated failures", TestIdentityStartupClose);
 
         Console.WriteLine($"=== Summary: {_passed} passed, {_failed} failed ===");
         return _failed == 0 ? 0 : 1;
@@ -58,8 +60,35 @@ internal static class Program
         catch (Exception ex)
         {
             _failed++;
-            Console.WriteLine($"FAIL: {name} -> {ex.GetType().Name}: {ex.Message}");
+            Console.WriteLine($"FAIL: {name} -> {ex.GetType().Name} (0x{ex.HResult:X8}): {ex.Message}");
         }
+    }
+
+    private static Task TestIdentityStartupRetry()
+    {
+        const int locked = unchecked((int)0x80090010);
+        var existing = new object();
+        int attempts = 0;
+        var opened = IdentityStartup.Open(() => ++attempts == 1
+            ? throw new CryptographicException("Device key unavailable.", new CryptographicException(locked)) : existing,
+            code => { Assert(code == locked); return true; });
+        Assert(attempts == 2 && ReferenceEquals(opened, existing));
+        return Task.CompletedTask;
+    }
+
+    private static Task TestIdentityStartupClose()
+    {
+        const int locked = unchecked((int)0x8009000B);
+        int attempts = 0;
+        Assert(IdentityStartup.Open<object>(() =>
+        {
+            attempts++;
+            throw new CryptographicException(locked);
+        }, code => { Assert(code == locked); return false; }) is null);
+        Assert(attempts == 1);
+        Throws<InvalidOperationException>(() =>
+            IdentityStartup.Open<object>(() => throw new InvalidOperationException(), _ => throw new Exception("Unexpected retry")));
+        return Task.CompletedTask;
     }
 
     private static Task TestPcmHeader()

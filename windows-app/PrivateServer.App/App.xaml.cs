@@ -1,5 +1,6 @@
 using System.IO;
 using System.Windows;
+using PrivateServer.Core;
 
 namespace PrivateServer.App;
 
@@ -25,7 +26,20 @@ public partial class App : System.Windows.Application
     {
         base.OnStartup(e);
         var opts = ParseArgs(e.Args);
-        _mainWindow = new MainWindow(opts);
+        var store = new ClientStore(opts.StoreDirOverride);
+        var lang = opts.InitialLang ?? store.Load().Preferences.Language;
+        var oldMode = ShutdownMode;
+        ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        var identity = IdentityStartup.Open(() => DeviceIdentity.OpenOrCreate(), code =>
+            KeyStoreDialog.Retry(lang, store.DirectoryPath, code));
+        if (identity is null)
+        {
+            Shutdown();
+            return;
+        }
+        _mainWindow = new MainWindow(opts, store, identity);
+        MainWindow = _mainWindow;
+        ShutdownMode = oldMode;
         if (!opts.StartMinimized)
         {
             _mainWindow.Show();

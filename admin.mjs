@@ -112,11 +112,12 @@ export async function startAdminChannel({
   production,
   tailnetLock,
   startedAt,
+  serviceAdmin,
 }) {
   const runtimeDir = path.resolve(config.runtime)
   await fs.mkdir(runtimeDir, { recursive: true })
   const secret = randomBytes(32).toString('base64url')
-  const pipeId = config.adminPipeId ?? `ps-${config.port}-${process.pid}-${randomUUID().slice(0, 8)}`
+  const pipeId = serviceAdmin?.backend ?? config.adminPipeId ?? `ps-${config.port}-${process.pid}-${randomUUID().slice(0, 8)}`
   const pipePath = process.platform === 'win32'
     ? `\\\\.\\pipe\\PrivateRemoteControl-Admin-${pipeId}`
     : path.join(runtimeDir, `${pipeId}.sock`)
@@ -190,7 +191,8 @@ export async function startAdminChannel({
         const next = configPath + '.' + randomUUID() + '.next'
         try {
           await fs.writeFile(next, JSON.stringify(raw, null, 2), { flag: 'wx', mode: 0o600 })
-          await protectPath(next, { strict: true })
+          if (serviceAdmin) await serviceAdmin.protectConfig(next)
+          else await protectPath(next, { strict: true })
           await fs.rename(next, configPath)
         } finally {
           await fs.unlink(next).catch(() => {})
@@ -463,7 +465,7 @@ export async function startAdminChannel({
   })
 
   const channelMeta = {
-    pipePath,
+    pipePath: serviceAdmin ? `\\\\.\\pipe\\PrivateRemoteControl-Admin-${serviceAdmin.frontend}` : pipePath,
     secret,
     pid: process.pid,
     port: config.port,

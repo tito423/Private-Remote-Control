@@ -106,6 +106,7 @@ export function makeDesktop({
   approvalTimeoutMs = 30_000,
   hasExternalStopBar = () => false,
   testMode = false,
+  systemService = false,
   sessionHost,
   onSecureViewer = () => {},
   onSecureInput = () => {},
@@ -686,6 +687,9 @@ export function makeDesktop({
     if (!liveDevice) throw failure(403, 'تم إلغاء اقتران الجهاز.')
 
     let effectiveTrusted = liveDevice.trusted === true
+    if (systemService && (!signed || !effectiveTrusted || viewOnly)) {
+      throw failure(403, 'في وضع الخدمة، التحكم عبر مضيف الجلسة متاح للأجهزة الموثوقة فقط.')
+    }
     if (!effectiveTrusted) {
       const approval = await requestApproval(liveDevice, monitor, quality, response)
       if (!approval.approved) {
@@ -755,6 +759,7 @@ export function makeDesktop({
       }
     }
     if (sessionHostRefusal === 'console-unavailable') throw failure(503, SCREEN_START_FAILED)
+    if (systemService && !helper) throw failure(503, SCREEN_START_FAILED)
     const waitForImage = Boolean(canUseSessionHost)
     const lockScreen = Boolean(helper) && !fullDesktop
     if (fullDesktop) audit?.log('security', 'info', 'التحكم شغال بصلاحية النظام (يوصل للنوافذ المرفوعة).', {
@@ -880,11 +885,11 @@ export function makeDesktop({
           let next
           watchLock = helper.handoff && canUseSessionHost && !session.viewOnly
           let nextFullDesktop = false
-          if ((helper.locked || signIn) && !session.viewOnly) {
+          if ((helper.locked || signIn || systemService) && !session.viewOnly) {
             switching = new AbortController()
             session.cancelLockHandoff = () => switching?.abort()
             const signal = switching.signal
-            let result = await openLockScreen(session.monitor, session.quality, session.externalStopBar, signal, signIn)
+            let result = await openLockScreen(session.monitor, session.quality, session.externalStopBar, signal, signIn || systemService)
             if (signIn && result.refusal === 'pipe-unavailable' && !signal.aborted) {
               await delay(250, undefined, { signal }).catch(() => {})
               if (!signal.aborted) result = await openLockScreen(session.monitor, session.quality, session.externalStopBar, signal, true)
@@ -908,8 +913,9 @@ export function makeDesktop({
               console.warn('Desktop stream ended: ' + endReason)
               return
             }
-            signIn = false
+            signIn = result.signIn === true
           }
+          if (systemService && !next) return
           lockScreenActive = Boolean(next) && !nextFullDesktop
           if (lockScreenActive) logLockScreen('start')
           session.fullDesktop = nextFullDesktop

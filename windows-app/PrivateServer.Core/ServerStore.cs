@@ -52,6 +52,7 @@ public sealed class ClientStore
 
     private readonly string _filePath;
     private readonly object _lock = new();
+    public string DirectoryPath { get; }
 
     public ClientStore(string? directoryPath = null)
     {
@@ -60,6 +61,7 @@ public sealed class ClientStore
             "PrivateServerPublic");
         Directory.CreateDirectory(dir);
         DeviceIdentity.ApplyOwnerOnlyAcl(dir);
+        DirectoryPath = dir;
         _filePath = Path.Combine(dir, "client-store.dpapi");
     }
 

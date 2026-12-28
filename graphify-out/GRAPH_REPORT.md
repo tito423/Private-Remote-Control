@@ -1,144 +1,140 @@
-# Graph Report - PRC-wt-battery  (2026-12-26)
+# Graph Report - wt-prc-service  (2026-12-28)
 
 ## Corpus Check
-- 161 files · ~198,008 words
+- 175 files · ~206,240 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 30 file(s) not represented in the graph (top: .xml 13, (none) 4, .cmd 4)
 
 ## Summary
-- 3325 nodes · 9775 edges · 156 communities (63 shown, 93 thin omitted)
-- Extraction: 94% EXTRACTED · 6% INFERRED · 0% AMBIGUOUS · INFERRED: 611 edges (avg confidence: 0.85)
+- 3458 nodes · 10158 edges · 158 communities (67 shown, 91 thin omitted)
+- Extraction: 94% EXTRACTED · 6% INFERRED · 0% AMBIGUOUS · INFERRED: 650 edges (avg confidence: 0.85)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `52dc3705`
+- Built from commit: `b4b0948d`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
 ## Community Hubs (Navigation)
-- system_io
-- MediaPlaybackActivity
+- system_diagnostics
 - DeviceAuth
 - SessionService
 - HostBridge
-- .localizedContext
+- ServerServiceOptions
 - app.js
 - DesktopActivity
-- StopBarWindow
+- Window
 - Native
 - FileListAdapter
 - PhoneHostProjection
 - failure
 - MainWindow
 - AppSettings
-- admin.mjs
+- server.mjs
 - makeFiles
-- android.content.Context
 - ScreenView
-- Program
+- Task
 - DesktopHost
-- DllImport
+- IntPtr
 - AppLockActivity
-- SharedPreview.java
+- android.net.Uri
+- MediaPlaybackActivity
 - .home
 - PinnedTlsClient
 - PointerProbe
 - makePhoneRelay
-- MainActivity
+- .filePage
 - MediaPlaybackService
 - makeAuth
+- android.content.Context
 - .beginStream
-- .work
+- JSONObject
 - PhoneHostService
 - UacMonitor
-- StopBarFold
-- server.mjs
-- JSONObject
-- PinnedTlsClient.cs
+- TransferProbe
+- files.mjs
+- RemoteDesktopSession
+- system_io
 - desktop.mjs
-- IntPtr
-- link-drive.mjs
+- UacPrompt
+- server.test.mjs
 - LibFreeRDP
-- IAudioClient
+- WasapiLoopback.StreamToStdout
 - Remote
 - GestureProbe
 - Override
-- PipeStream
-- DownloadCheckpoint
+- Indicator
+- Override
+- PhoneHostSettingsActivity.java
 - LaptopPoll
-- AdminPipeClient
 - makeUacAlerts
-- .put
+- AppLockProbe
 - DesktopPower
 - AudioEndpoints
-- LocalizedActivity
-- Display
+- HostBridge.HandleViewerEvent
 - Callbacks
 - SavedServerEntry
-- .filePage
+- ConsoleUser
 - UacAlertProbe
 - .createScreen
 - DeviceIdentity
 - Override
 - DesktopResume
-- android.net.Uri
 - UacAlerts
 - TaskHost
 - DesktopPointer
 - package.json
-- .showPrompt
+- ServerNodeProcess
 - session-service-install-paths.ps1
 - makeAudit
-- UacPoll
-- DeviceAuth.java
-- IMMDeviceCollection
-- FileThumbnails
+- .effectivePosition
+- android.content.Intent
 - MainWindow.xaml.cs
 - PrivateServer.App.csproj
-- Override
+- PhoneControlService
 - DesktopKeys
 - TwoFinger
-- .toast
+- MainActivity
 - PhoneRelayClient
 - enable-windows-sign-in.ps1
 - fixture.mjs
-- Override
-- DpapiNative
+- PhoneHostSettingsActivity
+- .uploadJob
 - RdpSession
 - qr.js
 - PatternView
-- .sendClipboardImage
-- .sendClipboardText
-- .intent
-- FastScrollBar
+- AppError
+- ViewerTransfer
+- Design.java
 - StartupManager.QueryStatus
-- .share
+- server-service-install-paths.ps1
 - PointerMode
-- ClientStoreData
-- UacAlerts
-- PointerProbe.java
-- android.content.Intent
-- android.app.Instrumentation
-- PhoneHostFramesTest
+- StopBarWindow
+- WindowsPointerMath
+- IPolicyConfig
+- .backgroundWarning
+- ioexception
 - DownloadCheckpoint
-- .onPlayerError
-- HostBridge.HandleViewerEvent
-- IMMDevice
-- android.os.Bundle
-- .uploadJob
+- AppPreferences
+- Requirements
+- RemoteDesktopSession
 - fixture
-- makeMedia
-- FileTransferClient
-- android.net.Network
-- Override
-- TextWatcher
+- org.json.JSONObject
+- media.mjs
+- security.test.mjs
+- WindowsDesktopDecision
+- IMMDevice
+- StopBarFold
+- .onStartCommand
+- ServerService
+- IMMDeviceCollection
 
 ## God Nodes (most connected - your core abstractions)
 1. `MainActivity` - 160 edges
 2. `DesktopActivity` - 134 edges
 3. `MediaPlaybackActivity` - 121 edges
 4. `failure()` - 100 edges
-5. `HostBridge` - 82 edges
+5. `HostBridge` - 80 edges
 6. `SessionService` - 74 edges
 7. `Transfers` - 54 edges
 8. `Remote` - 53 edges
@@ -146,193 +142,197 @@
 10. `LibFreeRDP` - 50 edges
 
 ## Surprising Connections (you probably didn't know these)
-- `makeDesktop()` --calls--> `makeAuth()`  [EXTRACTED]
-  desktop/desktop.mjs → auth.mjs
-- `makeUacAlerts()` --calls--> `failure()`  [EXTRACTED]
-  desktop/uac-alerts.mjs → files.mjs
-- `makeUacAlerts()` --calls--> `makeLongPoll()`  [EXTRACTED]
-  desktop/uac-alerts.mjs → long-poll.mjs
-- `serve()` --calls--> `makeUacAlerts()`  [EXTRACTED]
-  server.mjs → desktop/uac-alerts.mjs
-- `read()` --calls--> `failure()`  [EXTRACTED]
-  desktop/uac-alerts.mjs → files.mjs
+- `2. Server Mode `--service` (`server.mjs` + `config.mjs` + `audit.mjs` + handoff code)` --references--> `protectLocalState()`  [INFERRED]
+  docs/briefs/PRC-LOCALSYSTEM-SERVICE.md → config.mjs
+- `Verified Root Causes` --references--> `protectLocalState()`  [INFERRED]
+  docs/briefs/PRC-LOCALSYSTEM-SERVICE.md → config.mjs
+- `Assert-ServerAccess()` --calls--> `Assert-ServerPath()`  [INFERRED]
+  test/server-service/MigrationChecks.ps1 → desktop/server-service-install-paths.ps1
+- `Restore-LegacyTasks()` --calls--> `Enable-ScheduledTask()`  [INFERRED]
+  desktop/server-service-install-paths.ps1 → test/server-service/MigrationChecks.ps1
+- `Restore-LegacyTasks()` --calls--> `Start-ScheduledTask()`  [INFERRED]
+  desktop/server-service-install-paths.ps1 → test/server-service/MigrationChecks.ps1
 
 ## Import Cycles
 - None detected.
 
-## Communities (156 total, 93 thin omitted)
+## Communities (158 total, 91 thin omitted)
+
+### Community 2 - "DeviceAuth"
+Cohesion: 0.06
+Nodes (5): DeviceAuth, Paired, ServerTls, X509ExtendedTrustManager, ServerTlsProbe
 
 ### Community 3 - "SessionService"
-Cohesion: 0.07
-Nodes (14): SessionService, ActiveConsoleSession, ConsoleUser, None, Other, Owner, Unknown, RelayMode (+6 more)
+Cohesion: 0.08
+Nodes (8): SessionService, ActiveConsoleSession, BasicJobLimits, JobLimits, ProcessInformation, Request, SecurityAttributes, StartupInfo
 
 ### Community 4 - "HostBridge"
-Cohesion: 0.10
-Nodes (8): Identity, HostBridge, CanCaptureViewerKeys, Ui, ViewerTransfer, Download, Id, Progress
+Cohesion: 0.12
+Nodes (4): Identity, HostBridge, CanCaptureViewerKeys, Ui
 
 ### Community 6 - "app.js"
 Cohesion: 0.12
 Nodes (56): adaptViewerQuality(), addViewerChat(), applyThemeAndLang(), clearRemoteViewer(), decideActiveApproval(), esc(), fmtBytes(), fmtCode() (+48 more)
 
-### Community 9 - "StopBarWindow"
-Cohesion: 0.09
-Nodes (15): FoldedLine, InfoPanel, RootBorder, StatusDot, StopButton, SubtitleText, TitleText, ViewOnlyButton (+7 more)
+### Community 9 - "Window"
+Cohesion: 0.13
+Nodes (15): KeyStoreDialog, FoldedLine, InfoPanel, RootBorder, StatusDot, StopButton, SubtitleText, TitleText (+7 more)
 
 ### Community 10 - "Native"
 Cohesion: 0.10
 Nodes (6): Native, Input, InputValue, KeyboardInput, MouseInput, VisitWindow
 
 ### Community 11 - "FileListAdapter"
-Cohesion: 0.08
-Nodes (5): FileListAdapter, DiffUtil.Callback, FooterHolder, ItemHolder, Listener
-
-### Community 12 - "PhoneHostProjection"
-Cohesion: 0.12
-Nodes (3): PhoneHostFrames, PhoneHostProjection, Listener
+Cohesion: 0.06
+Nodes (7): FileListAdapter, DiffUtil.Callback, FooterHolder, ItemHolder, Listener, FileThumbnails, LruCache<String, Bitmap>
 
 ### Community 13 - "failure"
 Cohesion: 0.14
 Nodes (38): execute, makeDesktop(), audioStream(), authorize(), available(), clipboardGet(), clipboardSet(), control() (+30 more)
 
 ### Community 14 - "MainWindow"
-Cohesion: 0.07
-Nodes (8): Application, App, AppLaunchOptions, WebView, Window, MainWindow, ClientStore, WebView2
+Cohesion: 0.05
+Nodes (12): Application, App, AppLaunchOptions, WebView, Window, MainWindow, AdminChannelMeta, AdminPipeClient (+4 more)
 
-### Community 17 - "admin.mjs"
-Cohesion: 0.16
-Nodes (19): constantEqual(), execute, json(), queryTailscaleStatus(), readJson(), sha256File(), startAdminChannel(), getApkReleaseInfo() (+11 more)
+### Community 15 - "AppSettings"
+Cohesion: 0.13
+Nodes (3): AppSettings, Laptop, android.net.ConnectivityManager.NetworkCallback
+
+### Community 17 - "server.mjs"
+Cohesion: 0.10
+Nodes (39): constantEqual(), execute, json(), queryTailscaleStatus(), readJson(), sha256File(), startAdminChannel(), getApkReleaseInfo() (+31 more)
 
 ### Community 18 - "makeFiles"
-Cohesion: 0.12
-Nodes (42): allowedKinds, child(), chunkSize, exists(), inside(), makeFiles(), cacheGet(), cacheSet() (+34 more)
+Cohesion: 0.15
+Nodes (37): child(), exists(), inside(), makeFiles(), cacheGet(), cacheSet(), collectTrashDir(), deleteTrashEntry() (+29 more)
 
-### Community 19 - "android.content.Context"
-Cohesion: 0.17
-Nodes (4): AppLock, Secret, PASSWORD, PATTERN
-
-### Community 21 - "Program"
-Cohesion: 0.11
-Nodes (4): PcmHeader, BlockAlign, RdpLauncher, Program
-
-### Community 22 - "DesktopHost"
+### Community 21 - "Task"
 Cohesion: 0.06
-Nodes (10): DesktopHost, ChatBanner, ShowWithoutActivation, Indicator, CreateParams, ShowWithoutActivation, PrivacyCurtain, CreateParams (+2 more)
+Nodes (11): DesktopControlEvent, DesktopProtocol, IdentityStartup, RdpLauncher, Program, PipeStream, CanRead, CanSeek (+3 more)
 
-### Community 23 - "DllImport"
+### Community 23 - "IntPtr"
 Cohesion: 0.10
-Nodes (5): ProcessInformation, StartupInfo, PointerWindow, ViewerWindowInput, HookProc
+Nodes (8): PhoneMic, WaveFormat, WaveHeader, WaveOutCaps, ViewerWindowInput, HookProc, DpapiNative, DataBlob
 
-### Community 25 - "SharedPreview.java"
-Cohesion: 0.08
+### Community 24 - "AppLockActivity"
+Cohesion: 0.06
+Nodes (14): AppLock, Secret, PASSWORD, PATTERN, AppLockActivity, BiometricPrompt.AuthenticationCallback, Mode, CONFIRM (+6 more)
+
+### Community 25 - "android.net.Uri"
+Cohesion: 0.07
 Nodes (5): PhoneStorage, SharedPreview, Entry, Stream, TailscaleApp
 
 ### Community 28 - "PinnedTlsClient"
-Cohesion: 0.07
-Nodes (11): ClientTransferProgress, FileTransferClient, PairingResult, PinnedTlsClient, BaseUri, DeviceId, ExpectedHost, OriginHeader (+3 more)
+Cohesion: 0.08
+Nodes (9): PairingResult, PinnedTlsClient, BaseUri, DeviceId, ExpectedHost, OriginHeader, PinnedCertificateKey, PinnedServerFingerprint (+1 more)
 
 ### Community 30 - "makePhoneRelay"
-Cohesion: 0.11
-Nodes (25): boundedSize(), makePhoneRelay(), approve(), changed(), close(), endViewer(), invalidate(), log() (+17 more)
+Cohesion: 0.15
+Nodes (25): boundedSize(), isPhoneRelayPath(), makePhoneRelay(), approve(), changed(), close(), endViewer(), invalidate() (+17 more)
+
+### Community 31 - ".filePage"
+Cohesion: 0.12
+Nodes (3): Section, RecyclerView.OnScrollListener, TextWatcher
 
 ### Community 33 - "makeAuth"
-Cohesion: 0.17
-Nodes (31): computePairingFingerprint(), equalHex64(), formatShortFingerprint(), hashHex(), makeAuth(), authenticateRequest(), createAdminPairingCode(), ensureServerIdentity() (+23 more)
+Cohesion: 0.14
+Nodes (34): computePairingFingerprint(), equalHex64(), formatShortFingerprint(), hashHex(), makeAuth(), authenticateRequest(), createAdminPairingCode(), ensureServerIdentity() (+26 more)
+
+### Community 34 - "android.content.Context"
+Cohesion: 0.10
+Nodes (4): Transfers, Paused, Progress, Step
 
 ### Community 37 - "PhoneHostService"
-Cohesion: 0.05
-Nodes (7): PhoneControlService, PhoneHostService, Capture, Link, PhoneHostProjection.Listener, PhoneHostSettingsActivity, PhoneHostTrust
+Cohesion: 0.12
+Nodes (4): PhoneHostService, Capture, Link, PhoneHostProjection.Listener
 
 ### Community 38 - "UacMonitor"
-Cohesion: 0.09
-Nodes (11): StopBarFold, Open, UacMonitor, LivePrompt, PromptEvent, at, id, phase (+3 more)
+Cohesion: 0.15
+Nodes (8): UacMonitor, LivePrompt, PromptEvent, at, id, phase, seq, session
 
-### Community 39 - "StopBarFold"
-Cohesion: 0.09
-Nodes (6): TransferProbe, Check, Condition, PretendLaptop, Bytes, Request
+### Community 39 - "TransferProbe"
+Cohesion: 0.05
+Nodes (10): ReconnectProbe, Check, FrozenLaptop, Request, TransferProbe, Check, Condition, PretendLaptop (+2 more)
 
-### Community 40 - "server.mjs"
-Cohesion: 0.10
-Nodes (29): watchWindowsSignInPower(), watchUacAlerts(), type(), DEFAULT_WAIT_MS, makeLongPoll(), wait(), waitMs(), isPhoneRelayPath() (+21 more)
+### Community 40 - "files.mjs"
+Cohesion: 0.13
+Nodes (18): allowedKinds, nameCollator, subtitleExtensions, textLimit, DEFAULT_WAIT_MS, makeLongPoll(), wait(), waitMs() (+10 more)
 
-### Community 42 - "PinnedTlsClient.cs"
-Cohesion: 0.17
+### Community 42 - "system_io"
+Cohesion: 0.16
 Nodes (3): PrivateServer.Core, PrivateServer.Tests, ViewerAudio
 
 ### Community 43 - "desktop.mjs"
 Cohesion: 0.05
-Nodes (48): SECRET_PATTERNS, SENSITIVE_KEYS, makePairingCode(), startScheduledServer(), allowedButtons, allowedKeys, cleanEvents(), CLIPBOARD_IMAGE_MAX_BYTES (+40 more)
+Nodes (51): SECRET_PATTERNS, SENSITIVE_KEYS, startScheduledServer(), allowedButtons, allowedKeys, cleanEvents(), CLIPBOARD_IMAGE_MAX_BYTES, CLIPBOARD_TEXT_MAX_BYTES (+43 more)
 
-### Community 44 - "IntPtr"
-Cohesion: 0.13
+### Community 44 - "UacPrompt"
+Cohesion: 0.11
 Nodes (9): UacPrompt, LastInput, Snapshot, jpeg, program, publisher, window, WindowRect (+1 more)
 
-### Community 45 - "link-drive.mjs"
-Cohesion: 0.18
-Nodes (21): credentialsFile(), driveSession(), googleError(), makeDrive(), apiCall(), auth(), createSession(), existing() (+13 more)
+### Community 45 - "server.test.mjs"
+Cohesion: 0.17
+Nodes (22): credentialsFile(), driveSession(), googleError(), makeDrive(), apiCall(), auth(), createSession(), existing() (+14 more)
 
-### Community 47 - "IAudioClient"
-Cohesion: 0.21
-Nodes (5): WasapiLoopback, IAudioCaptureClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumeratorCom
+### Community 47 - "WasapiLoopback.StreamToStdout"
+Cohesion: 0.12
+Nodes (6): WasapiLoopback, IAudioCaptureClient, IAudioClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumeratorCom
 
 ### Community 51 - "Override"
-Cohesion: 0.17
+Cohesion: 0.13
 Nodes (3): Keyboard, BaseInputConnection, ConnectivityManager.NetworkCallback
 
-### Community 52 - "PipeStream"
+### Community 52 - "Indicator"
+Cohesion: 0.11
+Nodes (8): ChatBanner, ShowWithoutActivation, Indicator, CreateParams, ShowWithoutActivation, PrivacyCurtain, CreateParams, ShowWithoutActivation
+
+### Community 53 - "Override"
 Cohesion: 0.12
-Nodes (6): PipeStream, CanRead, CanSeek, CanWrite, Length, Position
-
-### Community 53 - "DownloadCheckpoint"
-Cohesion: 0.16
-Nodes (3): ReconnectProbe, Check, FrozenLaptop
-
-### Community 56 - "AdminPipeClient"
-Cohesion: 0.18
-Nodes (5): AdminChannelMeta, AdminPipeClient, ActiveChannelFile, IsConnected, AdminSseEvent
+Nodes (4): GridLayoutManager.SpanSizeLookup, FastScrollBar.Callback, GestureDetector.SimpleOnGestureListener, ArrayAdapter<String>
 
 ### Community 57 - "makeUacAlerts"
-Cohesion: 0.13
-Nodes (29): attachHelper(), openLockScreen(), answerUacPrompt(), captureLockTransition(), connectSessionHost(), desktopPackets(), makeReader(), readFrames() (+21 more)
+Cohesion: 0.19
+Nodes (19): eligiblePhone(), isPromptId(), makeUacAlerts(), announce(), answer(), auditViewer(), changed(), control() (+11 more)
 
 ### Community 59 - "DesktopPower"
 Cohesion: 0.28
 Nodes (5): DesktopPower, ReasonContext, RequestType, ExecutionRequired, SystemRequired
 
 ### Community 60 - "AudioEndpoints"
-Cohesion: 0.18
-Nodes (5): AudioEndpoints, IMMDeviceCollection, IMMDeviceEnumerator, MMDeviceEnumeratorCom, PolicyConfigCom
+Cohesion: 0.28
+Nodes (3): AudioEndpoints, MMDeviceEnumeratorCom, PolicyConfigCom
 
 ### Community 64 - "SavedServerEntry"
-Cohesion: 0.12
-Nodes (17): SavedServerEntry, CertificateKey, DeviceId, Favorite, Host, Id, InputMode, LastConnectedAt (+9 more)
+Cohesion: 0.08
+Nodes (22): ClientStore, DirectoryPath, ClientStoreData, Preferences, Servers, SavedServerEntry, CertificateKey, DeviceId (+14 more)
 
-### Community 65 - ".filePage"
-Cohesion: 0.07
-Nodes (7): Design, GridLayoutManager.SpanSizeLookup, FastScrollBar.Callback, RecyclerView.OnScrollListener, GestureDetector.SimpleOnGestureListener, ArrayAdapter<String>, android.net.ConnectivityManager.NetworkCallback
+### Community 65 - "ConsoleUser"
+Cohesion: 0.18
+Nodes (10): ConsoleUser, None, Other, Owner, Unknown, RelayMode, Full, Refused (+2 more)
 
 ### Community 68 - "DeviceIdentity"
 Cohesion: 0.13
-Nodes (7): DeviceIdentity, FingerprintHex, IsExportable, KeyName, PublicKeyPem, PublicKeySpkiDer, ShortFingerprint
+Nodes (8): 4. Graceful CNG Error Handling in `windows-app` (`PrivateRemoteControl.exe`), DeviceIdentity, FingerprintHex, IsExportable, KeyName, PublicKeyPem, PublicKeySpkiDer, ShortFingerprint
 
 ### Community 70 - "DesktopResume"
 Cohesion: 0.30
 Nodes (3): DesktopResume, digest(), eventPacket()
 
-### Community 72 - "android.net.Uri"
-Cohesion: 0.14
-Nodes (4): Transfers, Paused, Progress, Step
+### Community 73 - "UacAlerts"
+Cohesion: 0.08
+Nodes (9): UacAlerts, Stage, BUTTONS, LOCKED, OPEN_ONLY, PICTURE, UacPoll, LaptopPoll.Callbacks (+1 more)
 
 ### Community 74 - "TaskHost"
-Cohesion: 0.28
-Nodes (6): BasicJobLimits, JobLimits, TaskHost, IO_COUNTERS, JOBOBJECT_BASIC_LIMIT_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+Cohesion: 0.22
+Nodes (5): TaskHost, IO_COUNTERS, JOBOBJECT_BASIC_LIMIT_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, PointerWindow
 
 ### Community 77 - "package.json"
 Cohesion: 0.18
 Nodes (10): engines, node, license, name, private, scripts, start, test (+2 more)
 
-### Community 78 - ".showPrompt"
-Cohesion: 0.15
-Nodes (6): Stage, BUTTONS, LOCKED, OPEN_ONLY, PICTURE, UacPoll
+### Community 78 - "ServerNodeProcess"
+Cohesion: 0.14
+Nodes (9): ServerNodeProcess, BasicLimits, ExitCode, JobLimits, ProcessAttributes, ProcessInfo, SecurityAttributes, StartupInfo (+1 more)
 
 ### Community 79 - "session-service-install-paths.ps1"
 Cohesion: 0.40
@@ -342,29 +342,25 @@ Nodes (5): Assert-InstalledService(), Assert-SessionDirectory(), Initialize-Sess
 Cohesion: 0.39
 Nodes (8): makeAudit(), emit(), finishTransfer(), log(), startTransfer(), transfersSnapshot(), updateTransfer(), scrubValue()
 
-### Community 81 - "UacPoll"
-Cohesion: 0.12
-Nodes (3): SeekBar.OnSeekBarChangeListener, GestureDetector.SimpleOnGestureListener, View.OnTouchListener
+### Community 83 - "android.content.Intent"
+Cohesion: 0.09
+Nodes (7): TailnetAlerts, ConfirmSign, DecisionReceiver, LaptopPoll.Callbacks, AnswerReceiver, ConfirmAnswer, RestartReceiver
 
-### Community 83 - "IMMDeviceCollection"
-Cohesion: 0.24
-Nodes (3): TailnetAlerts, ConfirmSign, DecisionReceiver
-
-### Community 85 - "FileThumbnails"
-Cohesion: 0.25
-Nodes (4): PhoneMic, WaveFormat, WaveHeader, WaveOutCaps
+### Community 86 - "MainWindow.xaml.cs"
+Cohesion: 0.13
+Nodes (5): PrivateServer.App, net10.0-windows, Microsoft.NET.Sdk, net10.0-windows, Microsoft.NET.Sdk
 
 ### Community 87 - "PrivateServer.App.csproj"
-Cohesion: 0.18
-Nodes (8): Microsoft.Web.WebView2 (1.0.3124.44), NAudio.WinMM ([2.2.1]), net10.0-windows, Microsoft.NET.Sdk, net10.0-windows, Microsoft.NET.Sdk, net10.0-windows, Microsoft.NET.Sdk
-
-### Community 88 - "Override"
-Cohesion: 0.21
-Nodes (3): ConfirmAnswer, LaptopPoll.Callbacks, ConnectivityManager.NetworkCallback
+Cohesion: 0.40
+Nodes (4): Microsoft.Web.WebView2 (1.0.3124.44), NAudio.WinMM ([2.2.1]), net10.0-windows, Microsoft.NET.Sdk
 
 ### Community 90 - "TwoFinger"
 Cohesion: 0.40
 Nodes (5): TwoFinger, PAN, PINCH, UNDECIDED, WHEEL
+
+### Community 91 - "MainActivity"
+Cohesion: 0.12
+Nodes (3): MainActivity, Get, Use
 
 ### Community 94 - "fixture.mjs"
 Cohesion: 0.70
@@ -374,65 +370,81 @@ Nodes (4): clipFile(), PNG_SIG, readMockClip(), writeMockClip()
 Cohesion: 0.80
 Nodes (4): encodeQr(), gfMul(), rsGenerator(), rsRemainder()
 
-### Community 127 - ".intent"
-Cohesion: 0.25
-Nodes (6): Mode, CONFIRM, NEW_FINGERPRINT, NEW_PASSWORD, NEW_PATTERN, UNLOCK
+### Community 103 - "AppError"
+Cohesion: 0.29
+Nodes (3): AppError, InvalidInput, ServerResponse
 
-### Community 128 - "FastScrollBar"
-Cohesion: 0.11
-Nodes (5): Hero, FastScrollBar, RecyclerView.OnScrollListener, Callback, LocalFsEntry
+### Community 104 - "ViewerTransfer"
+Cohesion: 0.14
+Nodes (7): ViewerTransfer, Download, Id, Progress, ClientTransferProgress, FileTransferClient, LocalFsEntry
+
+### Community 128 - "Design.java"
+Cohesion: 0.08
+Nodes (6): Design, Hero, Icon, FastScrollBar, RecyclerView.OnScrollListener, Callback
+
+### Community 130 - "server-service-install-paths.ps1"
+Cohesion: 0.25
+Nodes (18): Assert-RegisteredServer(), Assert-ServerAccess(), Assert-ServerPath(), Copy-VerifiedServerFile(), Get-LegacyTask(), Get-ServerImage(), Initialize-ServerDirectory(), Invoke-ServerControl() (+10 more)
 
 ### Community 131 - "PointerMode"
 Cohesion: 0.40
 Nodes (4): PointerMode, BOTH, MOUSE, TOUCH
 
-### Community 132 - "ClientStoreData"
-Cohesion: 0.25
-Nodes (8): AppPreferences, DefaultQuality, Language, Role, Theme, ClientStoreData, Preferences, Servers
-
 ### Community 139 - "DownloadCheckpoint"
 Cohesion: 0.40
 Nodes (3): DownloadCheckpoint, Id, Version
 
-### Community 141 - ".onPlayerError"
-Cohesion: 0.29
-Nodes (3): AppError, InvalidInput, ServerResponse
+### Community 140 - "AppPreferences"
+Cohesion: 0.40
+Nodes (5): AppPreferences, DefaultQuality, Language, Role, Theme
 
-### Community 144 - "HostBridge.HandleViewerEvent"
-Cohesion: 0.08
-Nodes (13): DesktopControlEvent, DesktopProtocol, DesktopFrameEvent, RemoteDesktopSession, CanWriteClipboard, ClipboardEnabled, ConnectionToken, Monitor (+5 more)
+### Community 141 - "Requirements"
+Cohesion: 0.20
+Nodes (9): 1. Native Compiled C# Windows Service (`desktop/ServerService.cs` -> `PrivateRemoteControlServer.exe`), 2. Server Mode `--service` (`server.mjs` + `config.mjs` + `audit.mjs` + handoff code), 3. Safe Installer / Migration & Rollback Scripts (`desktop/install-server-service.ps1` + `desktop/uninstall-server-service.ps1`), 5. Tests & Report, Owner's Goal (2026-12-28), PRC-LOCALSYSTEM-SERVICE · Run Private Remote Control Server as a True `LocalSystem` Windows Service, Requirements, Standing Rules (+1 more)
 
-### Community 146 - "android.os.Bundle"
-Cohesion: 0.54
-Nodes (8): fixture(), call(), decide(), frame(), open(), register(), request(), stop()
+### Community 144 - "RemoteDesktopSession"
+Cohesion: 0.12
+Nodes (11): DesktopFrameEvent, RemoteDesktopSession, CanWriteClipboard, ClipboardEnabled, ConnectionToken, Monitor, OwnerViewOnly, Quality (+3 more)
 
-### Community 148 - "fixture"
-Cohesion: 0.33
-Nodes (10): exec, findFfmpeg(), isFile(), makeMedia(), binary(), ready(), runThumbFfmpeg(), streamTranscode() (+2 more)
+### Community 146 - "fixture"
+Cohesion: 0.24
+Nodes (9): fixture(), call(), decide(), frame(), open(), register(), request(), stop() (+1 more)
 
-### Community 153 - "android.net.Network"
+### Community 148 - "media.mjs"
+Cohesion: 0.52
+Nodes (7): makeMedia(), binary(), ready(), runThumbFfmpeg(), streamTranscode(), thumbnail(), withThumbSlot()
+
+### Community 150 - "security.test.mjs"
+Cohesion: 0.27
+Nodes (8): fixtureScript, freePort(), generateDevice(), loopbackTailscaleRequest(), makeTempEnv(), pair(), signAndSend(), startStrictServer()
+
+### Community 153 - "IMMDevice"
 Cohesion: 0.33
 Nodes (4): IMMDevice, IPropertyStore, PropertyKey, PropVariant
 
+### Community 157 - "ServerService"
+Cohesion: 0.11
+Nodes (5): TextFocus, ServerAdminPipe, SecurityAttributes, ServerService, ServiceLog
+
 ## Knowledge Gaps
-- **115 isolated node(s):** `LOCKED`, `OPEN_ONLY`, `BUTTONS`, `PICTURE`, `RFC-3279` (+110 more)
-  These have ≤1 connection - possible missing edges. (Counts symbols only; 538 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **93 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+- **115 isolated node(s):** `ActiveChannelFile`, `IsConnected`, `Download`, `Id`, `Progress` (+110 more)
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 553 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **91 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `HostBridge` connect `HostBridge` to `DeviceIdentity`, `JSONObject`, `PinnedTlsClient.cs`, `MainWindow`, `HostBridge.HandleViewerEvent`, `DllImport`, `Program`, `MainWindow.xaml.cs`, `DesktopHost`, `AdminPipeClient`, `PinnedTlsClient`?**
-  _High betweenness centrality (0.110) - this node is a cross-community bridge._
-- **What connects `LOCKED`, `OPEN_ONLY`, `BUTTONS` to the rest of the system?**
-  _115 weakly-connected nodes found - possible missing edges._
-- **Should `system_io` be split into smaller, more focused modules?**
-  _Cohesion score 0.12477718360071301 - nodes in this community are weakly interconnected._
-- **Why does `ViewerWindowInput` connect `DllImport` to `DeviceIdentity`, `HostBridge`, `IntPtr`, `MainWindow`, `MainWindow.xaml.cs`, `PinnedTlsClient`?**
-  _High betweenness centrality (0.079) - this node is a cross-community bridge._
-- **Should `MediaPlaybackActivity` be split into smaller, more focused modules?**
-  _Cohesion score 0.14772727272727273 - nodes in this community are weakly interconnected._
-- **Why does `PinnedTlsClient` connect `PinnedTlsClient` to `HostBridge`, `DeviceIdentity`, `MediaPlaybackActivity.java`, `PinnedTlsClient.cs`, `MainWindow`, `HostBridge.HandleViewerEvent`, `Program`, `AdminPipeClient`?**
-  _High betweenness centrality (0.071) - this node is a cross-community bridge._
+- **Why does `protectLocalState()` connect `server.mjs` to `Requirements`?**
+  _High betweenness centrality (0.210) - this node is a cross-community bridge._
+- **What connects `ActiveChannelFile`, `IsConnected`, `Download` to the rest of the system?**
+  _115 weakly-connected nodes found - possible documentation gaps or missing edges._
+- **Should `DeviceAuth` be split into smaller, more focused modules?**
+  _Cohesion score 0.05789473684210526 - nodes in this community are weakly interconnected._
+- **Why does `Verified Root Causes` connect `Requirements` to `server.mjs`, `DeviceIdentity`?**
+  _High betweenness centrality (0.210) - this node is a cross-community bridge._
 - **Should `SessionService` be split into smaller, more focused modules?**
-  _Cohesion score 0.07067307692307692 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.07629107981220658 - nodes in this community are weakly interconnected._
+- **Why does `PinnedTlsClient` connect `PinnedTlsClient` to `SavedServerEntry`, `HostBridge`, `DeviceIdentity`, `ViewerTransfer`, `system_io`, `MainWindow`, `RemoteDesktopSession`, `PointerProbe.java`, `Task`, `HostBridge.HandleViewerEvent`?**
+  _High betweenness centrality (0.173) - this node is a cross-community bridge._
+- **Should `HostBridge` be split into smaller, more focused modules?**
+  _Cohesion score 0.1201923076923077 - nodes in this community are weakly interconnected._

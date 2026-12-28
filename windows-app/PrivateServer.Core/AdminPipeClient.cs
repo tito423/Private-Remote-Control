@@ -1,6 +1,7 @@
 using System.IO;
 using System.IO.Pipes;
 using System.Net.Http;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
@@ -20,6 +21,8 @@ public sealed class AdminPipeClient : IDisposable
 {
     private readonly string? _explicitChannelFile;
     private readonly string _projectDir;
+    private readonly string _serviceChannel;
+    private readonly bool _discoverInstalledService;
     private AdminChannelMeta? _meta;
     private HttpClient? _http;
     private SocketsHttpHandler? _handler;
@@ -29,16 +32,20 @@ public sealed class AdminPipeClient : IDisposable
     public string? ActiveChannelFile { get; private set; }
     public bool IsConnected => _meta is not null;
 
-    public AdminPipeClient(string projectDir, string? explicitChannelFile = null)
+    public AdminPipeClient(string projectDir, string? explicitChannelFile = null, bool discoverInstalledService = false)
     {
         _projectDir = projectDir;
         _explicitChannelFile = explicitChannelFile;
+        _discoverInstalledService = discoverInstalledService;
+        _serviceChannel = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "PrivateRemoteControl", "ServerHost", "channel", "admin-channel.json");
     }
 
     public string? LocateChannelFile()
     {
         if (!string.IsNullOrWhiteSpace(_explicitChannelFile) && File.Exists(_explicitChannelFile))
             return _explicitChannelFile;
+        if (_discoverInstalledService && File.Exists(_serviceChannel)) return _serviceChannel;
 
         var candidates = new[]
         {
@@ -80,19 +87,26 @@ public sealed class AdminPipeClient : IDisposable
             _meta = parsed;
 
             var pipeName = ExtractPipeName(parsed.PipePath);
+            bool serviceChannel = string.Equals(file, _serviceChannel, StringComparison.OrdinalIgnoreCase);
             _handler = new SocketsHttpHandler
             {
                 PooledConnectionLifetime = TimeSpan.FromMinutes(10),
                 ConnectCallback = async (_, token) =>
                 {
-                    var pipe = new NamedPipeClientStream(
-                        ".",
-                        pipeName,
-                        PipeDirection.InOut,
-                        PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly,
-                        TokenImpersonationLevel.None);
-                    await pipe.ConnectAsync(3000, token);
-                    return pipe;
+                    var pipe = serviceChannel
+                        ? new NamedPipeClientStream(".", pipeName, PipeAccessRights.ReadWrite | PipeAccessRights.Synchronize,
+                            PipeOptions.Asynchronous, TokenImpersonationLevel.Anonymous, HandleInheritability.None)
+                        : new NamedPipeClientStream(".", pipeName, PipeDirection.InOut,
+                            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, TokenImpersonationLevel.None);
+                    try
+                    {
+                        await pipe.ConnectAsync(3000, token);
+                        if (serviceChannel && (pipe.GetAccessControl().GetOwner(typeof(SecurityIdentifier)) is not SecurityIdentifier owner ||
+                            !owner.IsWellKnown(WellKnownSidType.LocalSystemSid)))
+                            throw new UnauthorizedAccessException("The server service pipe must be owned by LocalSystem.");
+                        return pipe;
+                    }
+                    catch { pipe.Dispose(); throw; }
                 },
             };
             _http = new HttpClient(_handler, disposeHandler: false)

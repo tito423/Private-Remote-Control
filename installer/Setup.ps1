@@ -1,6 +1,9 @@
 ﻿[CmdletBinding()]
 param([ValidateRange(1,65535)][int]$LocalPort = 4872, [ValidateRange(1,65535)][int]$HttpsPort = 10000)
 $ErrorActionPreference = 'Stop'
+if (Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\PrivateRemoteControlServer') {
+    throw 'Roll back the LocalSystem server with uninstall-server-service.ps1 before using legacy Setup.'
+}
 $install = Join-Path $env:LOCALAPPDATA 'Private Remote Control'
 $app = Join-Path $install 'app'
 $windows = Join-Path $install 'windows'
@@ -80,5 +83,5 @@ $shortcut.WorkingDirectory = $app
 $shortcut.IconLocation = "$exe,0"
 $shortcut.Description = 'Private Remote Control'
 $shortcut.Save()
-Start-Process -FilePath $exe -ArgumentList $arguments -WorkingDirectory $app -WindowStyle Hidden
+Start-Process -FilePath $exe -ArgumentList $arguments -WorkingDirectory $app
 & $setup -Node $node -LocalPort $LocalPort -HttpsPort $HttpsPort

@@ -57,6 +57,7 @@ public sealed class DeviceIdentity : IDisposable
             new CngProvider("Microsoft Platform Crypto Provider"),
             CngProvider.MicrosoftSoftwareKeyStorageProvider,
         };
+        CryptographicException? lastProviderError = null;
 
         foreach (var provider in providers)
         {
@@ -66,6 +67,10 @@ public sealed class DeviceIdentity : IDisposable
                 {
                     return new DeviceIdentity(keyName, CngKey.Open(keyName, provider, CngKeyOpenOptions.UserKey));
                 }
+            }
+            catch (CryptographicException error)
+            {
+                lastProviderError = error;
             }
             catch
             {
@@ -87,13 +92,17 @@ public sealed class DeviceIdentity : IDisposable
                 var created = CngKey.Create(CngAlgorithm.ECDsaP256, keyName, creationParams);
                 return new DeviceIdentity(keyName, created);
             }
+            catch (CryptographicException error)
+            {
+                lastProviderError = error;
+            }
             catch
             {
                 // Try fallback KSP if TPM/Platform KSP unavailable.
             }
         }
 
-        throw new CryptographicException("Unable to create non-exportable Windows CNG ECDSA P-256 device key.");
+        throw new CryptographicException("Unable to create non-exportable Windows CNG ECDSA P-256 device key.", lastProviderError);
     }
 
     public bool IsExportable => (_key.ExportPolicy & (CngExportPolicies.AllowExport | CngExportPolicies.AllowPlaintextExport)) != 0;

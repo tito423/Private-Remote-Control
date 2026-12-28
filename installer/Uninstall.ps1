@@ -1,4 +1,7 @@
 ﻿$ErrorActionPreference = 'Stop'
+if (Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\PrivateRemoteControlServer') {
+    throw 'Roll back the LocalSystem server with uninstall-server-service.ps1 before using legacy Uninstall.'
+}
 $install = Join-Path $env:LOCALAPPDATA 'Private Remote Control'
 $privileged = Join-Path $install 'app\desktop\setup-privileged.ps1'
 if (Test-Path -LiteralPath $privileged -PathType Leaf) {

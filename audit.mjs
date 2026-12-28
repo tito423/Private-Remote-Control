@@ -39,7 +39,46 @@ function scrubValue(key, value) {
 
 let ownerSid
 
+const systemSid = 'S-1-5-18'
+const administratorsSid = 'S-1-5-32-544'
+export const validOwnerSid = (sid) => typeof sid === 'string' && /^S-1-5-21(?:-\d{1,10}){4}$/.test(sid)
+
+// The native host validates the protected parent ACLs before launching Node. Reset
+// first to discard stale explicit ACEs; the inherited intermediate ACL is already safe.
+export function createServiceAclProtector({ run = execute, wait = (ms) => new Promise((r) => setTimeout(r, ms)),
+  system32 = path.join(process.env.WINDIR ?? 'C:\\Windows', 'System32') } = {}) {
+  let pending = Promise.resolve()
+  return (target, { ownerSid, directory, ownerRead = false }) => {
+    const apply = async () => {
+      if (ownerSid !== undefined && !validOwnerSid(ownerSid)) throw new Error('Invalid service owner SID.')
+      const inheritance = directory ? '(OI)(CI)' : ''
+      const grant = [`*${systemSid}:${inheritance}(F)`, `*${administratorsSid}:${inheritance}(F)`]
+      if (ownerSid && ownerRead) grant.push(`*${ownerSid}:${inheritance}(RX)`)
+      for (const args of [[target, '/reset'], [target, '/inheritance:r', '/grant:r', ...grant]]) {
+        for (let attempt = 0; ; attempt++) {
+          try {
+            await run(path.join(system32, 'icacls.exe'), args, { windowsHide: true, timeout: 30000 })
+            break
+          } catch (error) {
+            if (attempt === 2 || !(error.killed || error.signal || ['EBUSY', 'ETIMEDOUT'].includes(error.code))) {
+              throw new Error('Could not protect Windows service state.')
+            }
+            await wait(250 * (attempt + 1))
+          }
+        }
+      }
+    }
+    const result = pending.then(apply)
+    pending = result.catch(() => {})
+    return result
+  }
+}
+
+let usingServiceInheritance = false
+export function useServiceInheritance() { usingServiceInheritance = true }
+
 export async function protectPath(targetPath, { strict = false } = {}) {
+  if (usingServiceInheritance) return
   try {
     const stat = await fs.stat(targetPath)
     if (process.platform !== 'win32') {

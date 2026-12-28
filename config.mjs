@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { protectPath } from './audit.mjs'
+import { createServiceAclProtector, protectPath, validOwnerSid } from './audit.mjs'
 
 /** A plain one-line name: no control, bidi-override or zero-width characters. Returns null when invalid. */
 export function cleanLaptopName(value) {
@@ -32,10 +32,42 @@ export async function readLocalConfig(filename) {
   return config
 }
 
-export async function protectLocalState(filename, config) {
+export async function protectLocalState(filename, config, { service = false, protect = createServiceAclProtector() } = {}) {
+  if (service) {
+    await protect(filename, { ownerSid: config.ownerSid, ownerRead: true })
+    for (const directory of [config.runtime, config.desktop.state]) {
+      await fs.mkdir(directory, { recursive: true, mode: 0o700 })
+      await protect(directory, { ownerSid: config.ownerSid, directory: true })
+    }
+    // The app discovers the per-launch admin credential here. It receives read access
+    // to this directory alone; server identity and pairing files stay SYSTEM/Admin-only.
+    const channelDirectory = path.dirname(config.adminChannelFile)
+    await fs.mkdir(channelDirectory, { recursive: true, mode: 0o700 })
+    await protect(channelDirectory, { ownerSid: config.ownerSid, directory: true, ownerRead: true })
+    return
+  }
   await protectPath(filename, { strict: true })
   for (const directory of [config.runtime, config.desktop.state]) {
     await fs.mkdir(directory, { recursive: true, mode: 0o700 })
     await protectPath(directory, { strict: true })
+  }
+}
+
+export function serviceConfig(config, { data, root, ownerSid }) {
+  if (!validOwnerSid(ownerSid) || (config.ownerSid !== undefined && config.ownerSid !== ownerSid)) {
+    throw new Error('Service configuration owner does not match the installed owner.')
+  }
+  return {
+    ...config, ownerSid,
+    runtime: path.join(data, 'runtime'),
+    // Never use LocalSystem's file permissions for remote shares or execute a path from JSON.
+    roots: [], disks: false, excluded: [root, data], ffmpeg: false, driveCredentials: false,
+    admin: true, adminPipeId: undefined,
+    adminChannelFile: path.join(data, 'channel', 'admin-channel.json'),
+    desktop: {
+      binary: path.join(root, 'app', 'PrivateRemoteControlDesktop.exe'),
+      state: path.join(data, 'runtime', 'desktop', 'auth'),
+      windows: config.desktop.windows,
+    },
   }
 }
