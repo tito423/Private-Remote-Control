@@ -1,40 +1,53 @@
-param([Parameter(Mandatory = $true)][string]$OwnerSid)
+param(
+    [Parameter(Mandatory = $true)][string]$OwnerSid,
+    [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$ExpectedHash,
+    [scriptblock]$AfterStart = {}
+)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'session-service-install-paths.ps1')
 if (!(Test-Path -LiteralPath $serviceKey)) {
-    & (Join-Path $PSScriptRoot 'install-session-service.ps1') -OwnerSid $OwnerSid
+    & (Join-Path $PSScriptRoot 'install-session-service.ps1') @PSBoundParameters
     return
 }
 Assert-InstalledService
-Set-SessionServiceLabel
+Assert-SessionDirectory $programRoot $secureProgram
 Assert-SessionDirectory $installDirectory $secureProgram
+Assert-SessionExecutable $installedExe
 $project = Split-Path $PSScriptRoot -Parent
 $builtExe = Join-Path $project 'runtime\desktop\PrivateRemoteControlDesktop.exe'
 $hash = (Get-FileHash -LiteralPath $builtExe -Algorithm SHA256).Hash
-$stage = Join-Path $installDirectory ([Guid]::NewGuid().ToString('N') + '.tmp')
+if ($ExpectedHash -and $hash -ne $ExpectedHash) { throw 'The desktop companion failed package SHA-256 verification.' }
+$stage = Copy-SessionPackageToStage $builtExe $hash
 $backup = $stage + '.previous'
-[IO.File]::Copy($builtExe, $stage, $false)
 try {
-    if ((Get-FileHash -LiteralPath $stage -Algorithm SHA256).Hash -ne $hash) { throw 'The desktop companion changed during setup.' }
-    $service = Get-Service -Name $serviceName
+    Set-SessionServiceLabel
+    Stop-SessionAndWait
+    $replaced = $false
     try {
-        Stop-Service -InputObject $service
-        $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(20))
         [IO.File]::Replace($stage, $installedExe, $backup)
-        try {
-            Start-Service -Name $serviceName
-            $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(20))
-        } catch {
-            Stop-Service -Name $serviceName -ErrorAction SilentlyContinue
-            [IO.File]::Replace($backup, $installedExe, $null)
-            Start-Service -Name $serviceName
-            throw
+        $replaced = $true
+        if ((Get-FileHash -LiteralPath $installedExe -Algorithm SHA256).Hash -ne $hash) {
+            throw 'The installed desktop companion failed SHA-256 verification.'
         }
-    } finally {
-        $service.Dispose()
+        Start-SessionAndWait
+        & $AfterStart
+    } catch {
+        $failure = $_
+        try {
+            if ($replaced -or [IO.File]::Exists($backup)) {
+                Stop-SessionAndWait
+                if ([IO.File]::Exists($installedExe)) { [IO.File]::Replace($backup, $installedExe, [NullString]::Value) }
+                else { [IO.File]::Move($backup, $installedExe) }
+            }
+            Start-SessionAndWait
+        } catch {
+            throw "Session host update failed ($($failure.Exception.Message)); rollback failed ($($_.Exception.Message))."
+        }
+        throw $failure
     }
 } finally {
     [IO.File]::Delete($stage)
 }
-[IO.File]::Delete($backup)
-$hash + '  ' + $installedExe | Set-Content -LiteralPath (Join-Path $project 'runtime\session-host-install.txt') -Encoding ASCII
+try { [IO.File]::Delete($backup) } catch { Write-Warning "Could not remove the previous desktop companion: $($_.Exception.Message)" }
+Write-SessionInstallHash $project $hash
+Write-Host 'The lock screen session service was updated and is running.'

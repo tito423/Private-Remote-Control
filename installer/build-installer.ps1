@@ -22,7 +22,7 @@ Copy-Item -LiteralPath (Join-Path $project 'licenses') -Destination $app -Recurs
 foreach ($name in 'desktop.mjs', 'session-host.mjs', 'resume.mjs', 'uac-alerts.mjs', 'boot-server.mjs',
     'setup-privileged.ps1', 'install-session-service.ps1', 'update-session-service.ps1', 'uninstall-session-service.ps1',
     'session-service-install-paths.ps1', 'register-before-signin-task.ps1',
-    'install-server-service.ps1', 'uninstall-server-service.ps1', 'server-service-install-paths.ps1',
+    'install-server-service.ps1', 'update-server-service.ps1', 'uninstall-server-service.ps1', 'server-service-install-paths.ps1',
     'enable-windows-sign-in.ps1', 'verify-windows-tls.ps1') {
     Copy-Item -LiteralPath (Join-Path $project "desktop\$name") -Destination (Join-Path $app 'desktop')
 }
@@ -34,14 +34,7 @@ if (Test-Path -LiteralPath (Join-Path $project 'public')) {
 }
 & (Join-Path $project 'desktop\build.ps1') -OutputPath (Join-Path $app 'runtime\desktop\PrivateRemoteControlDesktop.exe') | Out-Null
 & (Join-Path $project 'desktop\build-server-service.ps1') -OutputPath (Join-Path $app 'runtime\desktop\PrivateRemoteControlServer.exe') | Out-Null
-$serverFiles = @(Get-ChildItem -LiteralPath $app -Filter *.mjs -File) +
-    @(Get-ChildItem -LiteralPath (Join-Path $app 'desktop') -Filter *.mjs -File) +
-    @(Get-ChildItem -LiteralPath (Join-Path $app 'runtime\desktop') -Filter *.exe -File)
-$serverManifest = $serverFiles | Sort-Object FullName | ForEach-Object {
-    (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' +
-        $_.FullName.Substring($app.Length + 1).Replace('\', '/')
-}
-[IO.File]::WriteAllLines((Join-Path $app 'server-service.sha256'), [string[]]$serverManifest, [Text.Encoding]::ASCII)
+& (Join-Path $PSScriptRoot 'New-ServerManifest.ps1') -AppRoot $app
 & (Join-Path $PSScriptRoot 'host\build-host.ps1') -OutputPath (Join-Path $app 'Private Remote Control Server.exe')
 
 # Bundle Node.js so setup works offline; the same SHA-256 + OpenJS signature check as Install-Node.ps1.
@@ -52,7 +45,7 @@ Copy-Item -LiteralPath $nodeCache -Destination (Join-Path $staging 'node\node.ex
 Copy-Item -LiteralPath (Join-Path $project 'licenses\Node.js-LICENSE.txt') -Destination (Join-Path $staging 'node\LICENSE.txt')
 Copy-Item -LiteralPath $WindowsOutput -Destination (Join-Path $staging 'windows') -Recurse
 
-foreach ($name in 'Setup.ps1', 'Setup.cmd', 'Uninstall.ps1', 'Uninstall.cmd', 'Install-Node.ps1', 'README.txt') {
+foreach ($name in 'Setup.ps1', 'Setup-Common.ps1', 'Setup.cmd', 'Uninstall.ps1', 'Uninstall.cmd', 'Install-Node.ps1', 'README.txt') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $staging
 }
 & (Join-Path $PSScriptRoot 'host\build-launchers.ps1') -OutputDirectory $staging

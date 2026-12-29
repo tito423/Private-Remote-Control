@@ -189,3 +189,142 @@ function Retire-ServerChannel {
         [IO.File]::Delete($channelFile)
     }
 }
+
+function Read-ServerManifest([string]$AppSource) {
+    $manifestPath = Join-Path $AppSource 'server-service.sha256'
+    Assert-ServerPath $manifestPath
+    $manifest = @{}
+    foreach ($line in Get-Content -LiteralPath $manifestPath) {
+        if ($line -notmatch '^([0-9a-fA-F]{64})  ([a-zA-Z0-9._/\-]+)$' -or $manifest.ContainsKey($Matches[2])) {
+            throw 'Invalid or duplicate entry in the server package manifest.'
+        }
+        $manifest[$Matches[2]] = $Matches[1]
+    }
+    return $manifest
+}
+
+# The files the service runs, each paired with the SHA-256 the package manifest promises for it.
+function Get-ServerPackageFiles([string]$AppSource) {
+    $manifest = Read-ServerManifest $AppSource
+    $installedApp = Join-Path $programRoot 'app'
+    $modules = @('admin', 'audit', 'auth', 'config', 'disks', 'drive', 'files', 'long-poll', 'media',
+        'phone-relay', 'server', 'tailnet-lock' | ForEach-Object { "$_.mjs" })
+    $desktopModules = @('boot-server', 'desktop', 'resume', 'session-host', 'uac-alerts' | ForEach-Object { "desktop/$_.mjs" })
+    $destinations = [ordered]@{}
+    foreach ($file in ($modules + $desktopModules)) { $destinations[$file] = Join-Path $installedApp $file.Replace('/', '\') }
+    $destinations['runtime/desktop/PrivateRemoteControlServer.exe'] = $installedExe
+    $destinations['runtime/desktop/PrivateRemoteControlDesktop.exe'] = Join-Path $installedApp 'PrivateRemoteControlDesktop.exe'
+    foreach ($file in $destinations.Keys) {
+        if (!$manifest.ContainsKey($file)) { throw "The package manifest does not list $file." }
+        [PSCustomObject]@{
+            PackagePath = $file
+            Source = Join-Path $AppSource $file.Replace('/', '\')
+            Destination = $destinations[$file]
+            Expected = $manifest[$file]
+        }
+    }
+}
+
+function Get-ServerNodeFile([string]$Node) {
+    $nodePath = [IO.Path]::GetFullPath($Node)
+    Assert-ServerPath $nodePath
+    $signature = Get-AuthenticodeSignature -LiteralPath $nodePath
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.GetNameInfo('SimpleName', $false) -ne 'OpenJS Foundation') {
+        throw 'Node did not pass publisher verification.'
+    }
+    [PSCustomObject]@{ Source = $nodePath; Destination = Join-Path $programRoot 'node.exe'; Expected = $nodeSha256 }
+}
+
+function Assert-ServerPackageSources($Files) {
+    foreach ($file in $Files) {
+        Assert-ServerPath $file.Source
+        if ((Get-FileHash -LiteralPath $file.Source -Algorithm SHA256).Hash -ne $file.Expected) {
+            throw 'A source package file failed SHA-256 verification.'
+        }
+    }
+}
+
+function Get-ChangedServerFiles($Files) {
+    foreach ($file in $Files) {
+        Assert-ServerAccess (Split-Path -Parent $file.Destination)
+        Assert-ServerPath $file.Destination
+        if (!(Test-Path -LiteralPath $file.Destination)) {
+            $file
+            continue
+        }
+        Assert-ServerAccess $file.Destination
+        if ((Get-FileHash -LiteralPath $file.Destination -Algorithm SHA256).Hash -ne $file.Expected) { $file }
+    }
+}
+
+function Move-ServerFileAside([string]$Path) {
+    Assert-ServerPath $Path
+    if (!(Test-Path -LiteralPath $Path)) { return $null }
+    Assert-ServerAccess $Path
+    $backup = "$Path.$([Guid]::NewGuid().ToString('N')).previous"
+    [IO.File]::Move($Path, $backup)
+    return $backup
+}
+
+# Replaces installed files with verified copies, then runs $Activate (start the service).
+# Stop a failed activation before restoring files. Restart the previous version only after the restore succeeds.
+function Invoke-ServerFileSwap($Files, [scriptblock]$Activate, [scriptblock]$BeforeRestore, [scriptblock]$AfterRestore = {}) {
+    $moved = [Collections.Generic.List[object]]::new()
+    $activationAttempted = $false
+    try {
+        foreach ($file in $Files) {
+            $moved.Add([PSCustomObject]@{ Path = $file.Destination; Backup = (Move-ServerFileAside $file.Destination) })
+            Copy-VerifiedServerFile $file.Source $file.Destination $file.Expected
+        }
+        $activationAttempted = $true
+        & $Activate
+    } catch {
+        $failure = $_
+        try {
+            if ($activationAttempted) { & $BeforeRestore }
+            foreach ($entry in $moved) {
+                if ($entry.Backup -and (Test-Path -LiteralPath $entry.Path)) {
+                    [IO.File]::Replace($entry.Backup, $entry.Path, [NullString]::Value)
+                } elseif ($entry.Backup) {
+                    [IO.File]::Move($entry.Backup, $entry.Path)
+                } elseif (Test-Path -LiteralPath $entry.Path) {
+                    [IO.File]::Delete($entry.Path)
+                }
+            }
+            & $AfterRestore
+        } catch {
+            throw "Server update failed ($($failure.Exception.Message)); rollback failed ($($_.Exception.Message))."
+        }
+        throw $failure
+    }
+    foreach ($entry in $moved) {
+        if ($entry.Backup) {
+            try { [IO.File]::Delete($entry.Backup) }
+            catch { Write-Warning "Could not remove a previous server file: $($_.Exception.Message)" }
+        }
+    }
+}
+
+function Test-LocalPortOpen([int]$Port) {
+    $client = [Net.Sockets.TcpClient]::new()
+    try {
+        return $client.ConnectAsync('127.0.0.1', $Port).Wait(500) -and $client.Connected
+    } catch { return $false } finally { $client.Dispose() }
+}
+
+# Ready means a fresh admin channel from a live process and the local port answering.
+function Start-ServerAndWait([int]$Port) {
+    $startedAfter = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    Start-Service -Name $serviceName
+    $deadline = [DateTime]::UtcNow.AddSeconds(90)
+    do {
+        if (Test-Path -LiteralPath $channelFile -PathType Leaf) {
+            Assert-ServerAccess $channelFile
+            $channel = Get-Content -LiteralPath $channelFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($channel.startedAt -ge $startedAfter -and $channel.port -eq $Port -and
+                (Get-Process -Id $channel.pid -ErrorAction SilentlyContinue) -and (Test-LocalPortOpen $Port)) { return }
+        }
+        Start-Sleep -Milliseconds 250
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw 'The new server did not publish a fresh admin channel and answer on its port.'
+}

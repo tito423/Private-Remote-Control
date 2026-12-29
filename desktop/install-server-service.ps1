@@ -30,42 +30,21 @@ foreach ($dir in @($programBase, $programRoot, (Join-Path $programRoot 'app'),
 }
 Initialize-ServerDirectory (Split-Path -Parent $channelFile) -OwnerRead
 
-$manifest = @{}
-$manifestPath = Join-Path $app 'server-service.sha256'
-Assert-ServerPath $manifestPath
-foreach ($line in Get-Content -LiteralPath $manifestPath) {
-    if ($line -notmatch '^([0-9a-fA-F]{64})  ([a-zA-Z0-9._/\-]+)$' -or $manifest.ContainsKey($Matches[2])) {
-        throw 'Invalid or duplicate entry in the server package manifest.'
-    }
-    $manifest[$Matches[2]] = $Matches[1]
-}
-$modules = @('admin', 'audit', 'auth', 'config', 'disks', 'drive', 'files', 'long-poll', 'media',
-    'phone-relay', 'server', 'tailnet-lock' | ForEach-Object { "$_.mjs" })
-$desktopModules = @('boot-server', 'desktop', 'resume', 'session-host', 'uac-alerts' | ForEach-Object { "desktop/$_.mjs" })
-foreach ($file in ($modules + $desktopModules)) {
-    Copy-VerifiedServerFile (Join-Path $app $file) (Join-Path (Join-Path $programRoot 'app') $file) $manifest[$file]
-}
-$hostPath = 'runtime/desktop/PrivateRemoteControlServer.exe'
-$helperPath = 'runtime/desktop/PrivateRemoteControlDesktop.exe'
-Copy-VerifiedServerFile (Join-Path $app $hostPath) $installedExe $manifest[$hostPath]
-Copy-VerifiedServerFile (Join-Path $app $helperPath) (Join-Path $programRoot 'app\PrivateRemoteControlDesktop.exe') $manifest[$helperPath]
-$nodePath = [IO.Path]::GetFullPath($Node)
-Assert-ServerPath $nodePath
-$signature = Get-AuthenticodeSignature -LiteralPath $nodePath
-if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.GetNameInfo('SimpleName', $false) -ne 'OpenJS Foundation') {
-    throw 'Node did not pass publisher verification.'
-}
-Copy-VerifiedServerFile $nodePath (Join-Path $programRoot 'node.exe') $nodeSha256
-
 if (Test-Path -LiteralPath $serviceKey) {
     $record = Read-ServerJournal
     Assert-RegisteredServer $configPath
     if ($record.Phase -ne 'Active' -or $record.LegacyState -ne $legacy) {
         throw 'A migration was interrupted. Run server-service rollback before retrying.'
     }
+    $files = @(Get-ServerPackageFiles $app) + (Get-ServerNodeFile $Node)
+    if (@(Get-ChangedServerFiles $files).Count) { throw 'Use update-server-service.ps1 to replace the installed server files.' }
     Write-Host 'The verified LocalSystem server service is already installed.'
     return
 }
+
+$files = @(Get-ServerPackageFiles $app) + (Get-ServerNodeFile $Node)
+Assert-ServerPackageSources $files
+foreach ($file in $files) { Copy-VerifiedServerFile $file.Source $file.Destination $file.Expected }
 
 $record = $null
 if (Test-Path -LiteralPath $journalFile) {
@@ -130,19 +109,7 @@ try {
     }
     $record.Phase = 'Starting'
     Write-ServerJson $journalFile $record
-    $startedAfter = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-    Start-Service -Name $serviceName
-    $ready = $false
-    $deadline = [DateTime]::UtcNow.AddSeconds(90)
-    do {
-        if (Test-Path -LiteralPath $channelFile -PathType Leaf) {
-            $channel = Get-Content -LiteralPath $channelFile -Raw -Encoding UTF8 | ConvertFrom-Json
-            if ($channel.startedAt -ge $startedAfter -and $channel.port -eq $config.port -and
-                (Get-Process -Id $channel.pid -ErrorAction SilentlyContinue)) { $ready = $true; break }
-        }
-        Start-Sleep -Milliseconds 250
-    } while ([DateTime]::UtcNow -lt $deadline)
-    if (!$ready) { throw 'The new server did not publish a fresh admin channel.' }
+    Start-ServerAndWait ([int]$config.port)
     Invoke-ServerControl "config $serviceName start= auto"
     $record.Phase = 'Active'
     Write-ServerJson $journalFile $record
