@@ -16,7 +16,8 @@ const ownerSid = 'S-1-5-21-100-200-300-400'
 const scripts = ['installer/Setup.ps1', 'installer/Setup-Common.ps1', 'installer/New-ServerManifest.ps1',
   'installer/build-installer.ps1', 'desktop/install-server-service.ps1', 'desktop/update-server-service.ps1',
   'desktop/server-service-install-paths.ps1', 'desktop/setup-privileged.ps1', 'installer/Install-Node.ps1',
-  'desktop/install-session-service.ps1', 'desktop/update-session-service.ps1', 'desktop/session-service-install-paths.ps1']
+  'desktop/install-session-service.ps1', 'desktop/update-session-service.ps1', 'desktop/session-service-install-paths.ps1',
+  'desktop/uninstall-server-service.ps1', 'test/server-service/UpdateCallerChecks.ps1']
 
 const serverModules = ['admin', 'audit', 'auth', 'config', 'disks', 'drive', 'files', 'long-poll', 'media',
   'phone-relay', 'server', 'tailnet-lock'].map((name) => `${name}.mjs`)
@@ -91,24 +92,81 @@ ${json(`[ordered]@{
   assert.match(result.legacyBlocked, /uninstall-server-service\.ps1/)
 })
 
-test('setup registers the services for the signed-in owner, never SYSTEM or a built-in account', { skip }, async (t) => {
+test('setup uses the signed-in owner or the registered owner for a SYSTEM update', { skip }, async (t) => {
   const result = await run(t, `${common}
+$registeredOwner = ${quote(ownerSid)}
+$registeredAccount = 'LocalSystem'
+function Get-ItemProperty([string]$LiteralPath) {
+    if ($LiteralPath -ne $ServerServiceKey) { throw 'Unexpected registry path.' }
+    @{ ImagePath = ('"C:\\server.exe" "C:\\configuration.json" "{0}"' -f $registeredOwner); ObjectName = $registeredAccount }
+}
+function Get-Process { throw 'A SYSTEM update must not look for a desktop session.' }
 ${json(`[ordered]@{
-    owner = Resolve-SetupOwnerSid ${quote(ownerSid)} @(${quote(ownerSid)})
-    system = $(try { Resolve-SetupOwnerSid 'S-1-5-18' } catch { $_.Exception.Message })
-    administrators = $(try { Resolve-SetupOwnerSid 'S-1-5-32-544' } catch { $_.Exception.Message })
-    builtInAdmin = $(try { Resolve-SetupOwnerSid 'S-1-5-21-100-200-300-500' @('S-1-5-21-100-200-300-500') } catch { $_.Exception.Message })
+    owner = Resolve-SetupOwnerSid ${quote(ownerSid)} @(${quote(ownerSid)}) -Mode Install
+    ownerUpdate = Resolve-SetupOwnerSid ${quote(ownerSid)} @(${quote(ownerSid)}) -Mode Update
+    systemUpdate = Get-SetupOwnerSid Update $SetupSystemSid
+    systemInstall = $(try { Get-SetupOwnerSid Install $SetupSystemSid } catch { $_.Exception.Message })
+    systemLegacy = $(try { Get-SetupOwnerSid Legacy $SetupSystemSid } catch { $_.Exception.Message })
+    administrators = $(try { Resolve-SetupOwnerSid 'S-1-5-32-544' -Mode Update } catch { $_.Exception.Message })
+    builtInAdmin = $(try { Resolve-SetupOwnerSid 'S-1-5-21-100-200-300-500' @('S-1-5-21-100-200-300-500') -Mode Update } catch { $_.Exception.Message })
+    registeredBuiltInAdmin = $(try { $registeredOwner = 'S-1-5-21-100-200-300-500'; Get-SetupOwnerSid Update $SetupSystemSid } catch { $_.Exception.Message })
+    wrongServiceAccount = $(try { $registeredAccount = 'LocalService'; Get-SetupOwnerSid Update $SetupSystemSid } catch { $_.Exception.Message })
     differentDesktop = $(try { Resolve-SetupOwnerSid ${quote(ownerSid)} @('S-1-5-21-100-200-300-401') } catch { $_.Exception.Message })
     arguments = Get-ElevatedArguments 'C:\\app\\desktop\\setup-privileged.ps1' @{ Action = 'InstallServices'; OwnerSid = ${quote(ownerSid)} }
 }`)}`)
   assert.equal(result.owner, ownerSid)
-  assert.match(result.system, /owns this computer/)
+  assert.equal(result.ownerUpdate, ownerSid)
+  assert.equal(result.systemUpdate, ownerSid)
+  assert.match(result.systemInstall, /owns this computer/)
+  assert.match(result.systemLegacy, /owns this computer/)
   assert.match(result.administrators, /owns this computer/)
   assert.match(result.builtInAdmin, /owns this computer/)
+  assert.match(result.registeredBuiltInAdmin, /owns this computer/)
+  assert.match(result.wrongServiceAccount, /valid LocalSystem registration/)
   assert.match(result.differentDesktop, /same account/)
   assert.match(result.arguments, /^-NoProfile -ExecutionPolicy Bypass -File "C:\\app\\desktop\\setup-privileged\.ps1"/)
   assert.match(result.arguments, /-Action "InstallServices"/)
   assert.ok(result.arguments.includes(`-OwnerSid "${ownerSid}"`))
+})
+
+test('SYSTEM Setup updates from the extracted package without touching the desktop app or tasks', { skip }, async (t) => {
+  const { fixture, app } = await stageApp(t)
+  const setup = path.join(fixture, 'Setup.ps1')
+  const windows = path.join(fixture, 'windows')
+  await fs.mkdir(windows)
+  await fs.writeFile(path.join(windows, 'PrivateRemoteControl.exe'), '')
+  await fs.copyFile(path.join(root, 'installer', 'Setup.ps1'), setup)
+  await fs.writeFile(path.join(fixture, 'Setup-Common.ps1'), `${common}
+function Get-SetupCallerSid { $SetupSystemSid }
+function Test-Path([string]$LiteralPath) {
+    if ($LiteralPath -eq $ServerServiceKey) { return $mockInstalled }
+    Microsoft.PowerShell.Management\\Test-Path -LiteralPath $LiteralPath
+}
+function Get-ItemProperty([string]$LiteralPath) {
+    if ($LiteralPath -ne $ServerServiceKey -or !$mockInstalled) { throw 'Unexpected registry lookup.' }
+    @{ ImagePath = '"C:\\server.exe" "C:\\configuration.json" "${ownerSid}"'; ObjectName = 'LocalSystem' }
+}
+function Get-Process { throw 'Unexpected process lookup.' }
+function Get-ScheduledTask { throw 'Unexpected task lookup.' }
+function Invoke-ElevatedScript([string]$Script, [hashtable]$Values) {
+    $calls.Add(@{ script = $Script; values = $Values })
+}
+`)
+  const result = await run(t, `
+$calls = [Collections.Generic.List[object]]::new()
+$env:LOCALAPPDATA = $null
+$mockInstalled = $false
+$installError = try { & ${quote(setup)} } catch { $_.Exception.Message }
+$legacyError = try { & ${quote(setup)} -Legacy } catch { $_.Exception.Message }
+$mockInstalled = $true
+& ${quote(setup)}
+${json('@{ calls = @($calls); installError = $installError; legacyError = $legacyError }')}`)
+  assert.match(result.installError, /owns this computer/)
+  assert.match(result.legacyError, /owns this computer/)
+  assert.deepEqual(result.calls, [{
+    script: path.join(app, 'desktop', 'setup-privileged.ps1'),
+    values: { Action: 'InstallServices', OwnerSid: ownerSid, Node: path.join(fixture, 'node', 'node.exe') },
+  }])
 })
 
 test('fresh setup passes the configured legacy state and an update leaves migration inputs absent', { skip }, async (t) => {
@@ -236,8 +294,11 @@ test('the server service entry point installs when absent and restarts even when
   await fs.writeFile(config, '{"port":4872}')
   await fs.writeFile(path.join(desktop, 'server-service-install-paths.ps1'), `
 $serviceKey = $mockServiceKey
-function Read-ServerJournal { @{ Phase = 'Active'; Config = $mockConfig } }
-function Assert-RegisteredServer($Config) { $calls.Add('validate-registration') }
+function Assert-ServerCaller {}
+function Read-ServerUpdateRecord {
+    $calls.Add('validate-registration')
+    @{ Config = $mockConfig }
+}
 function Assert-ServerAccess($Path) {}
 function Get-ServerPackageFiles($AppSource) {}
 function Get-ServerNodeFile($Path) {}

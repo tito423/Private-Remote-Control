@@ -8,14 +8,6 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Setup-Common.ps1')
 $mode = Get-SetupMode -Legacy:$Legacy -ServiceInstalled (Test-Path -LiteralPath $ServerServiceKey)
-$install = Join-Path $env:LOCALAPPDATA 'Private Remote Control'
-$app = Join-Path $install 'app'
-$windows = Join-Path $install 'windows'
-$node = Join-Path $install 'node\node.exe'
-$serverTask = 'Private Remote Control - Windows companion'
-$appTask = 'Private Remote Control - Windows App'
-$setup = Join-Path $app 'scripts\setup.ps1'
-$configPath = Join-Path $app 'config.local.json'
 
 function Copy-PackageDirectory([string]$source, [string]$destination, [string]$excludeFile) {
     $exclude = if ($excludeFile) { @('/XF', $excludeFile) } else { @() }
@@ -86,27 +78,50 @@ function Install-LegacyMode {
     & $setup -Node $node -LocalPort $LocalPort -HttpsPort $HttpsPort
 }
 
+function Invoke-ServiceSetup([string]$ownerSid, [string]$serviceApp, [string]$migrationConfig) {
+    $values = Get-ServiceSetupArguments $ownerSid (Join-Path $PSScriptRoot 'node\node.exe') $migrationConfig
+    New-Item -ItemType Directory -Force -Path (Join-Path $serviceApp 'runtime') | Out-Null
+    Invoke-ElevatedScript (Join-Path $serviceApp 'desktop\setup-privileged.ps1') $values
+}
+
 function Install-ServiceMode([string]$ownerSid) {
     $migrationConfig = if ($mode -eq 'Install') { $configPath }
-    $values = Get-ServiceSetupArguments $ownerSid (Join-Path $PSScriptRoot 'node\node.exe') $migrationConfig
-    New-Item -ItemType Directory -Force -Path (Join-Path $app 'runtime') | Out-Null
     Write-Host 'وافق مرة واحدة عشان خدمتين ويندوز (السيرفر وشاشة القفل) يتثبتوا أو يتحدّثوا.'
     Write-Host ('Approve the administrator prompt once to {0} the server and lock-screen services.' -f $mode.ToLowerInvariant())
-    Invoke-ElevatedScript (Join-Path $app 'desktop\setup-privileged.ps1') $values
+    Invoke-ServiceSetup $ownerSid $app $migrationConfig
     Install-WindowsApp
     if ($mode -eq 'Install') {
-        $config = Get-Content -Raw -Encoding UTF8 -LiteralPath $values.ConfigSource | ConvertFrom-Json
+        $config = Get-Content -Raw -Encoding UTF8 -LiteralPath $migrationConfig | ConvertFrom-Json
         Write-Host ('Server address: https://{0}:{1}' -f $config.tailscale.host, [int]$config.tailscale.port)
     }
     Write-Host 'افتح تبويب Server في تطبيق ويندوز واعمل رمز اقتران للموبايل.'
     Write-Host 'Open the Server tab in the Windows app to create a pairing code for a phone.'
 }
 
-$ownerSid = if ($mode -ne 'Legacy') { Get-SetupOwnerSid }
-if (!(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'app\server.mjs')) -or
+$callerSid = Get-SetupCallerSid
+$systemCaller = $callerSid -eq $SetupSystemSid
+$ownerSid = if ($mode -ne 'Legacy' -or $systemCaller -or $callerSid.EndsWith($BuiltInAdministratorSuffix)) {
+    Get-SetupOwnerSid $mode $callerSid
+}
+$packageApp = Join-Path $PSScriptRoot 'app'
+if (!(Test-Path -LiteralPath (Join-Path $packageApp 'server.mjs')) -or
     !(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'windows\PrivateRemoteControl.exe'))) {
     throw 'Extract the entire installer ZIP before running Setup.cmd.'
 }
+if ($systemCaller) {
+    # A LocalSystem update uses the extracted package and needs no per-user app or task.
+    Invoke-ServiceSetup $ownerSid $packageApp
+    return
+}
+
+$install = Join-Path $env:LOCALAPPDATA 'Private Remote Control'
+$app = Join-Path $install 'app'
+$windows = Join-Path $install 'windows'
+$node = Join-Path $install 'node\node.exe'
+$serverTask = 'Private Remote Control - Windows companion'
+$appTask = 'Private Remote Control - Windows App'
+$setup = Join-Path $app 'scripts\setup.ps1'
+$configPath = Join-Path $app 'config.local.json'
 # Check first-time prerequisites before stopping any legacy tasks. A service update keeps its existing route.
 if ($mode -ne 'Update') { & (Join-Path $PSScriptRoot 'app\scripts\connect-tailscale.ps1') | Out-Null }
 
@@ -128,7 +143,7 @@ if ($mode -eq 'Legacy') {
     } finally { if ($wasRunning) { Start-ScheduledTask -TaskName $serverTask } }
 } else {
     # The old task may still hold its launcher open. Leave it available for the migration rollback.
-    Copy-PackageDirectory (Join-Path $PSScriptRoot 'app') $app 'Private Remote Control Server.exe'
+    Copy-PackageDirectory $packageApp $app 'Private Remote Control Server.exe'
 }
 Copy-PackageDirectory (Join-Path $PSScriptRoot 'windows') $windows
 # An update keeps the existing service configuration and pairing state.

@@ -11,6 +11,7 @@ $ErrorActionPreference = 'Stop'
 if (!$PSCmdlet.ShouldProcess('PrivateRemoteControlServer and its two legacy scheduled tasks',
         'Verify and stage the protected runtime, disable the legacy tasks and start the LocalSystem service')) { return }
 . (Join-Path $PSScriptRoot 'server-service-install-paths.ps1')
+Assert-ServerCaller
 
 $configPath = if ($ConfigurationLocation -eq 'ProgramData') { Join-Path $dataBase 'config.local.json' }
     else { Join-Path $programRoot 'app\config.local.json' }

@@ -3,13 +3,29 @@ import fs from 'node:fs/promises'
 import http from 'node:http'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { execFile } from 'node:child_process'
 import { setImmediate } from 'node:timers/promises'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { createServiceAclProtector } from '../audit.mjs'
 import { protectLocalState, readLocalConfig, serviceConfig } from '../config.mjs'
 import { serve, serverOptions, startServerMode } from '../server.mjs'
 
 const ownerSid = 'S-1-5-21-100-200-300-400'
+
+test('only the owner or SYSTEM with the registered owner SID can update the server service', { skip: process.platform !== 'win32' }, async () => {
+  const powershell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  const script = fileURLToPath(new URL('./server-service/UpdateCallerChecks.ps1', import.meta.url))
+  const { stdout } = await promisify(execFile)(powershell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script], { timeout: 60_000 })
+  const checks = JSON.parse(stdout)
+  assert.equal(checks.ownerInstall, 'allowed')
+  assert.equal(checks.ownerUpdate, 'Active')
+  assert.equal(checks.systemUpdate, 'Active')
+  assert.match(checks.wrongOwnerUpdate, /registered service has a different owner/)
+  assert.match(checks.otherUpdate, /Elevate the existing Windows owner/)
+  assert.match(checks.systemInstall, /Elevate the existing Windows owner/)
+})
 
 test('service requires the explicit config and preserves both scheduled modes', async (t) => {
   const base = path.resolve('runtime', 'server-mode-test-' + randomUUID())

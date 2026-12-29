@@ -17,10 +17,15 @@ if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 $owner = [Security.Principal.SecurityIdentifier]::new($OwnerSid)
 if (!$owner.IsAccountSid()) { throw 'Use the existing Windows owner account SID.' }
-if (!$identity.User.Equals($owner)) { throw 'Elevate the existing Windows owner account to migrate its files.' }
 $installedExe = Join-Path $programRoot 'PrivateRemoteControlServer.exe'
 $nodeSha256 = '86fc4785327db5f5c7558dc6156c543b433c313e813a222e088086222ab4afa6'
 $stateFiles = @('devices.json', 'server-identity.json', 'session-history.json')
+
+function Assert-ServerCaller([switch]$Update) {
+    if ($identity.User.Equals($owner)) { return }
+    if ($Update -and $identity.User.Equals($systemSid)) { return }
+    throw 'Elevate the existing Windows owner account to migrate its files.'
+}
 
 function Assert-ServerPath([string]$Path) {
     if ($Path -notmatch '^[a-z]:\\' -or $Path.Substring(2).IndexOfAny([char[]]'/:"') -ge 0 -or
@@ -160,6 +165,14 @@ function Read-ServerJournal {
         throw 'Migration record does not match this service owner or installation.'
     }
     return $journal
+}
+
+function Read-ServerUpdateRecord {
+    Assert-ServerCaller -Update
+    $record = Read-ServerJournal
+    if ($record.Phase -ne 'Active') { throw 'A migration was interrupted. Run server-service rollback before updating.' }
+    Assert-RegisteredServer $record.Config
+    return $record
 }
 
 function Restore-LegacyServerState([string]$Legacy) {
