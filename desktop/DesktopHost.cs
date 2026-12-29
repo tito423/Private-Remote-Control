@@ -1601,6 +1601,20 @@ internal static class DesktopHost
         internal static readonly IntPtr PerMonitorV2 = new IntPtr(-4);
         private const uint KeyUp = 2, Unicode = 4, Extended = 1;
         private const int MaxDesktopTransitionLogs = 24;
+        // Bounded retries for transient SendInput zero-return contention without hanging.
+        internal const int MaxSendAttempts = 8;
+        internal const int SendRetryDelayMs = 8;
+        // Pace multi-character SendInput typing so Windows 11 WinUI 3 / RichEdit drains each
+        // VK_PACKET before the next overwrites it, and settles after Enter line breaks.
+        internal const int TextBatchDelayMs = 1;
+        internal const int NewlineDelayMs = 4;
+        internal const int ForegroundDrainInterval = 16;
+        private const uint ForegroundDrainTimeoutMs = 50;
+        private const uint WmNull = 0x0000;
+        private const uint SmtoAbortIfHung = 0x0002;
+        private const uint CreateWaitableTimerHighResolution = 0x00000002;
+        private const uint TimerAllAccess = 0x001F0003;
+        private const uint WaitObject0 = 0x00000000;
         private delegate bool MonitorEnumProc(IntPtr monitor, IntPtr hdc, ref NativeRect clip, IntPtr state);
         [StructLayout(LayoutKind.Sequential)] private struct NativeRect { internal int Left, Top, Right, Bottom; }
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -1628,6 +1642,16 @@ internal static class DesktopHost
         [DllImport("user32.dll")] internal static extern bool CloseDesktop(IntPtr desktop);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool GetUserObjectInformation(IntPtr handle, int index, StringBuilder value, int capacity, out int returned);
         [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint count, Input[] inputs, int size);
+        [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr SendMessageTimeout(
+            IntPtr window, uint message, UIntPtr wParam, IntPtr lParam, uint flags, uint timeoutMs, out UIntPtr result);
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] private static extern IntPtr CreateWaitableTimerEx(
+            IntPtr attributes, string name, uint flags, uint access);
+        [DllImport("kernel32.dll", SetLastError = true)] private static extern bool SetWaitableTimer(
+            IntPtr timer, ref long dueTime, int period, IntPtr completionRoutine, IntPtr completionArg, bool resume);
+        [DllImport("kernel32.dll", SetLastError = true)] private static extern uint WaitForMultipleObjects(
+            uint count, IntPtr[] handles, bool waitAll, uint milliseconds);
+        [DllImport("kernel32.dll", SetLastError = true)] private static extern bool CloseHandle(IntPtr handle);
 
         [StructLayout(LayoutKind.Sequential)] internal struct MouseInput
         { internal int x, y; internal int data; internal uint flags, time; internal IntPtr extra; }
@@ -1824,19 +1848,74 @@ internal static class DesktopHost
 
         private static bool Send(Input[] events)
         {
-            if (events.Length == 0) return true;
-            if (!InputAllowed())
+            return SendInputs(
+                events,
+                delegate
+                {
+                    if (InputAllowed()) return true;
+                    LogInputFailure("Secure input dropped: input desktop=" + (InputDesktopName() ?? "?") + " attached=" +
+                        (attachedDesktopName ?? "none") + " state=" + ConsoleState());
+                    return false;
+                },
+                delegate(Input[] slice) { return SendInput((uint)slice.Length, slice, Marshal.SizeOf(typeof(Input))); },
+                delegate(int delayMs) { return !Stop.WaitOne(delayMs); },
+                delegate(int sentTotal, int expected)
+                {
+                    LogInputFailure("SendInput sent " + sentTotal + "/" + expected + " err=" + Marshal.GetLastWin32Error() +
+                        " desktop=" + attachedDesktopName);
+                },
+                delegate(int total)
+                {
+                    LogInputSuccess(attachedDesktopName, "SendInput ok " + total + " on " + attachedDesktopName);
+                });
+        }
+
+        internal static bool SendInputs(
+            Input[] events,
+            Func<bool> inputAllowed,
+            Func<Input[], uint> dispatch,
+            Func<int, bool> wait,
+            Action<int, int> onFailure,
+            Action<int> onSuccess)
+        {
+            if (events == null || events.Length == 0) return true;
+            int offset = 0;
+            int zeroProgressAttempts = 0;
+            while (offset < events.Length)
             {
-                LogInputFailure("Secure input dropped: input desktop=" + (InputDesktopName() ?? "?") + " attached=" +
-                    (attachedDesktopName ?? "none") + " state=" + ConsoleState());
-                return false;
+                if (!inputAllowed()) return false;
+                int remainingCount = events.Length - offset;
+                Input[] slice;
+                if (offset == 0)
+                {
+                    slice = events;
+                }
+                else
+                {
+                    slice = new Input[remainingCount];
+                    Array.Copy(events, offset, slice, 0, remainingCount);
+                }
+                uint sent = dispatch(slice);
+                if (sent > (uint)remainingCount) sent = (uint)remainingCount;
+                if (sent == (uint)remainingCount)
+                {
+                    if (onSuccess != null) onSuccess(events.Length);
+                    return true;
+                }
+                if (sent > 0)
+                {
+                    offset += (int)sent;
+                    zeroProgressAttempts = 0;
+                }
+                else if (++zeroProgressAttempts >= MaxSendAttempts)
+                {
+                    if (onFailure != null) onFailure(offset, events.Length);
+                    return false;
+                }
+                if (wait != null && !wait(SendRetryDelayMs)) return false;
             }
-            uint sent = SendInput((uint)events.Length, events, Marshal.SizeOf(typeof(Input)));
-            if (sent != events.Length)
-                LogInputFailure("SendInput sent " + sent + "/" + events.Length + " err=" + Marshal.GetLastWin32Error() +
-                    " desktop=" + attachedDesktopName);
-            else LogInputSuccess(attachedDesktopName, "SendInput ok " + sent + " on " + attachedDesktopName);
-            return sent == events.Length;
+            if (onSuccess != null) onSuccess(events.Length);
+            return true;
         }
 
         internal static void Mouse(uint flags, int delta)
@@ -1888,26 +1967,129 @@ internal static class DesktopHost
         internal static void Type(string text)
         {
             bool useVirtualKeys = SecureDesktopMode && SameDesktop(attachedDesktopName, "Winlogon");
-            foreach (Input[] batch in BuildTextBatches(text, useVirtualKeys))
-                if (!Send(batch)) break;
+            using (var waiter = new HighResolutionWaiter())
+            {
+                TypeText(
+                    text,
+                    useVirtualKeys,
+                    delegate(Input[] batch) { return !Stop.WaitOne(0) && Send(batch); },
+                    delegate(int delayMs) { return waiter.Wait(delayMs); },
+                    DrainForegroundWindow);
+            }
+        }
+
+        internal static bool TypeText(
+            string text,
+            bool useVirtualKeys,
+            Func<Input[], bool> sendBatch,
+            Func<int, bool> pause,
+            Action drainForeground)
+        {
+            if (String.IsNullOrEmpty(text)) return true;
+            Input[][] batches = BuildTextBatches(text, useVirtualKeys).ToArray();
+            for (int index = 0; index < batches.Length; index++)
+            {
+                Input[] batch = batches[index];
+                if (!sendBatch(batch)) return false;
+                if (index + 1 >= batches.Length) break;
+                bool isEnter = IsEnterBatch(batch);
+                if (!useVirtualKeys && drainForeground != null &&
+                    (isEnter || ((index + 1) % ForegroundDrainInterval == 0)))
+                {
+                    drainForeground();
+                }
+                int delayMs = isEnter ? NewlineDelayMs : TextBatchDelayMs;
+                if (pause != null && !pause(delayMs)) return false;
+            }
+            return true;
+        }
+
+        private static bool IsEnterBatch(Input[] batch)
+        {
+            return batch != null && batch.Length == 2 &&
+                (batch[0].value.keyboard.flags & Unicode) == 0 &&
+                batch[0].value.keyboard.key == 13;
+        }
+
+        private static void DrainForegroundWindow()
+        {
+            IntPtr foreground = GetForegroundWindow();
+            if (foreground == IntPtr.Zero) return;
+            UIntPtr unused;
+            SendMessageTimeout(foreground, WmNull, UIntPtr.Zero, IntPtr.Zero,
+                SmtoAbortIfHung, ForegroundDrainTimeoutMs, out unused);
+        }
+
+        private sealed class HighResolutionWaiter : IDisposable
+        {
+            private IntPtr timer;
+
+            internal bool Wait(int milliseconds)
+            {
+                if (milliseconds <= 0) return !Stop.WaitOne(0);
+                if (timer == IntPtr.Zero)
+                    timer = CreateWaitableTimerEx(IntPtr.Zero, null, CreateWaitableTimerHighResolution, TimerAllAccess);
+                if (timer == IntPtr.Zero)
+                {
+                    if (milliseconds <= TextBatchDelayMs)
+                    {
+                        Thread.Yield();
+                        return !Stop.WaitOne(0);
+                    }
+                    return !Stop.WaitOne(milliseconds);
+                }
+                long dueTime = -10000L * milliseconds;
+                if (!SetWaitableTimer(timer, ref dueTime, 0, IntPtr.Zero, IntPtr.Zero, false))
+                    return !Stop.WaitOne(milliseconds);
+                bool addedRef = false;
+                try
+                {
+                    Stop.SafeWaitHandle.DangerousAddRef(ref addedRef);
+                    IntPtr[] handles = { Stop.SafeWaitHandle.DangerousGetHandle(), timer };
+                    uint result = WaitForMultipleObjects(2, handles, false, (uint)(milliseconds + 1000));
+                    if (result == WaitObject0) return false;
+                    return !Stop.WaitOne(0);
+                }
+                catch (ObjectDisposedException)
+                {
+                    return false;
+                }
+                finally
+                {
+                    if (addedRef) Stop.SafeWaitHandle.DangerousRelease();
+                }
+            }
+
+            public void Dispose()
+            {
+                if (timer != IntPtr.Zero)
+                {
+                    CloseHandle(timer);
+                    timer = IntPtr.Zero;
+                }
+            }
         }
 
         internal static IEnumerable<Input[]> BuildTextBatches(string text, bool useVirtualKeys)
         {
-            // Keep key-down/up pairs, Shift chords and surrogate pairs in the same SendInput call.
-            const int MaxEvents = 64, MaxEventsPerCharacter = 4;
-            var batch = new List<Input>(MaxEvents);
+            if (String.IsNullOrEmpty(text)) yield break;
+            // Send one logical character (down+up, Shift chord, or surrogate pair) per SendInput call.
+            // Batching multiple KEYEVENTF_UNICODE characters into one call overflows WinUI 3 / RichEdit's
+            // VK_PACKET handling on Windows 11 and causes dropped text and repeated characters.
+            var batch = new List<Input>(4);
             for (int index = 0; index < text.Length; index++)
             {
-                if (batch.Count > MaxEvents - MaxEventsPerCharacter)
+                char character = text[index];
+                if (character == '\r')
                 {
-                    yield return batch.ToArray();
-                    batch.Clear();
+                    if (index + 1 < text.Length && text[index + 1] == '\n') continue;
+                    character = '\n';
                 }
-                AppendTextCharacter(batch, text[index], useVirtualKeys);
+                batch.Clear();
+                AppendTextCharacter(batch, character, useVirtualKeys);
                 if (Char.IsSurrogatePair(text, index)) AppendTextCharacter(batch, text[++index], useVirtualKeys);
+                if (batch.Count > 0) yield return batch.ToArray();
             }
-            if (batch.Count > 0) yield return batch.ToArray();
         }
 
         internal static Input[] BuildTextInput(string text, bool useVirtualKeys)
@@ -1918,7 +2100,8 @@ internal static class DesktopHost
         private static void AppendTextCharacter(List<Input> events, char character, bool useVirtualKeys)
         {
             if (character == '\r' || (Char.IsControl(character) && character != '\n' && character != '\t')) return;
-            if (useVirtualKeys && (character == '\n' || character == '\t'))
+            // Always send physical Enter and Tab virtual keys; Windows apps ignore KEYEVENTF_UNICODE for LF/TAB.
+            if (character == '\n' || character == '\t')
             {
                 int key = character == '\n' ? 13 : 9;
                 events.Add(Key(key, 0, 0));

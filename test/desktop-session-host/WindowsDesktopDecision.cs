@@ -39,6 +39,8 @@ internal static class WindowsDesktopDecision
     {
         OwnerOperationDecisions();
         TextIsBatchedWithoutSplittingPairs();
+        LongMixedArabicEnglishMultiLineTextIsExactAndPaced();
+        PartialSendInputIsRetriedWithoutDuplicates();
         StopBarFolds();
         Expect(SessionService.ConsoleLocked, "Default", false);
         Expect(SessionService.ConsoleLocked, "Winlogon", true);
@@ -127,17 +129,152 @@ internal static class WindowsDesktopDecision
 
     private static void TextIsBatchedWithoutSplittingPairs()
     {
-        string text = new String('x', 30) + "\uD83D\uDE00\r\n\t\u0645" + new String('y', 100);
+        string text = new String('x', 30) + "\uD83D\uDE00\r\n\t\r\u0645" + new String('y', 100);
         var batches = DesktopHost.Native.BuildTextBatches(text, false).ToArray();
-        Check(batches.Length > 1 && batches.All(batch => batch.Length <= 64), "text is sent in bounded batches");
+        Check(batches.Length > 1 && batches.All(batch => batch.Length == 2 || batch.Length == 4),
+            "text is sent one logical character per SendInput batch");
         Check(batches.All(batch => !Char.IsHighSurrogate((char)batch[batch.Length - 1].value.keyboard.scan)),
             "surrogate pairs stay in one batch");
-        string actual = new String(batches.SelectMany(batch => batch)
-            .Where(input => input.value.keyboard.flags == 4).Select(input => (char)input.value.keyboard.scan).ToArray());
-        Check(actual == text.Replace("\r", ""), "ordinary desktop keeps line breaks, tabs, Arabic and emoji as text");
+        string actual = DecodeTextBatches(batches);
+        Check(actual == new String('x', 30) + "\uD83D\uDE00\n\t\n\u0645" + new String('y', 100),
+            "ordinary desktop converts newlines and tabs to physical keys and preserves Arabic and emoji");
+        var defaultControl = DesktopHost.Native.BuildTextInput("\n\t", false);
+        Check(defaultControl.Length == 4 &&
+            defaultControl[0].value.keyboard.key == 13 && defaultControl[0].value.keyboard.flags == 0 &&
+            defaultControl[1].value.keyboard.key == 13 && defaultControl[1].value.keyboard.flags == 2 &&
+            defaultControl[2].value.keyboard.key == 9 && defaultControl[2].value.keyboard.flags == 0 &&
+            defaultControl[3].value.keyboard.key == 9 && defaultControl[3].value.keyboard.flags == 2,
+            "ordinary desktop sends physical Enter and Tab virtual keys");
         var winlogon = DesktopHost.Native.BuildTextInput("\n\t", true);
         Check(winlogon[0].value.keyboard.key == 13 && winlogon[2].value.keyboard.key == 9,
             "Winlogon retains physical Enter and Tab");
+    }
+
+    private static string DecodeTextBatches(IEnumerable<DesktopHost.Native.Input[]> batches)
+    {
+        var output = new System.Text.StringBuilder();
+        foreach (DesktopHost.Native.Input[] batch in batches)
+        {
+            Check(batch.Length == 2 || batch.Length == 4, "batch size stays bounded per logical character");
+            for (int i = 0; i < batch.Length; i += 2)
+            {
+                var down = batch[i].value.keyboard;
+                var up = batch[i + 1].value.keyboard;
+                if ((down.flags & 4) != 0)
+                {
+                    Check(down.key == 0 && down.flags == 4 && up.key == 0 && up.flags == 6 && down.scan == up.scan,
+                        "Unicode event has matching down/up pair");
+                    Check(down.scan != '\n' && down.scan != '\t' && down.scan != '\r',
+                        "line breaks and tabs must never be sent as KEYEVENTF_UNICODE");
+                    output.Append((char)down.scan);
+                }
+                else
+                {
+                    Check(down.flags == 0 && up.flags == 2 && down.key == up.key && down.scan != 0,
+                        "virtual key event has matching down/up pair with real scan code");
+                    if (down.key == 13) output.Append('\n');
+                    else if (down.key == 9) output.Append('\t');
+                    else throw new InvalidOperationException("Unexpected virtual key on Default desktop: " + down.key);
+                }
+            }
+        }
+        return output.ToString();
+    }
+
+    private static void LongMixedArabicEnglishMultiLineTextIsExactAndPaced()
+    {
+        var lines = new List<string>(25);
+        for (int line = 1; line <= 25; line++)
+            lines.Add(String.Format(System.Globalization.CultureInfo.InvariantCulture,
+                "{0:00} PRC-241 keyboard test: \u0645\u0631\u062d\u0628\u0627 \u0628\u0627\u0644\u0639\u0627\u0644\u0645 | English text 0123456789",
+                line));
+        string expected = String.Join("\n", lines.ToArray());
+        Check(expected.Length == 1649, "expected 1649-char mixed Arabic/English fixture");
+
+        var sentBatches = new List<DesktopHost.Native.Input[]>();
+        var delays = new List<int>();
+        int drains = 0;
+        bool completed = DesktopHost.Native.TypeText(
+            expected,
+            false,
+            batch => { sentBatches.Add(batch); return true; },
+            delayMs => { delays.Add(delayMs); return true; },
+            () => { drains++; });
+
+        Check(completed, "long mixed text completes");
+        Check(sentBatches.Count == expected.Length, "every character gets its own atomic batch");
+        Check(delays.Count == expected.Length - 1, "pause occurs between batches and never after the last");
+        Check(delays.Count(ms => ms == DesktopHost.Native.NewlineDelayMs) == 24,
+            "every newline gets extra settle delay");
+        Check(drains >= 24, "foreground window drain runs on newlines and interval boundaries");
+        Check(DecodeTextBatches(sentBatches) == expected,
+            "reconstructed 1649-char 25-line Arabic/English text matches verbatim with zero repeats or drops");
+
+        // Single-character typing incurs zero delay and zero foreground drain overhead.
+        int singleDelays = 0, singleDrains = 0;
+        Check(DesktopHost.Native.TypeText("a", false, batch => true, ms => { singleDelays++; return true; }, () => singleDrains++),
+            "single char completes");
+        Check(singleDelays == 0 && singleDrains == 0, "single char typing adds no pacing delay");
+
+        // Desktop switch or cancellation mid-text aborts immediately without leaking remaining characters.
+        int sentBeforeSwitch = 0;
+        bool aborted = DesktopHost.Native.TypeText(expected, false, batch => ++sentBeforeSwitch < 10, ms => true, null);
+        Check(!aborted && sentBeforeSwitch == 10, "typing stops immediately when Send fails on desktop switch");
+    }
+
+    private static void PartialSendInputIsRetriedWithoutDuplicates()
+    {
+        // Surrogate pair (4 INPUT events): simulate SendInput returning 1, then 0 (contention), then 2, then 1.
+        DesktopHost.Native.Input[] events = DesktopHost.Native.BuildTextInput("\uD83D\uDE00", false);
+        Check(events.Length == 4, "surrogate pair produces 4 INPUT events");
+
+        var delivered = new List<DesktopHost.Native.Input>();
+        var returns = new Queue<uint>(new uint[] { 1, 0, 2, 1 });
+        int waits = 0, failures = 0, successes = 0;
+        bool ok = DesktopHost.Native.SendInputs(
+            events,
+            () => true,
+            slice =>
+            {
+                uint count = returns.Dequeue();
+                for (int i = 0; i < (int)count; i++) delivered.Add(slice[i]);
+                return count;
+            },
+            delayMs => { waits++; return true; },
+            (sent, total) => failures++,
+            total => successes++);
+
+        Check(ok && failures == 0 && successes == 1 && waits == 3, "partial SendInput retried to completion");
+        Check(delivered.Count == events.Length, "no dropped or duplicated events after partial SendInput");
+        for (int i = 0; i < events.Length; i++)
+        {
+            Check(delivered[i].value.keyboard.scan == events[i].value.keyboard.scan &&
+                delivered[i].value.keyboard.flags == events[i].value.keyboard.flags,
+                "event #" + i + " preserved in exact order");
+        }
+
+        // Permanent zero-progress SendInput stops after MaxSendAttempts and reports failure.
+        int zeroCalls = 0, failSent = -1, failTotal = -1;
+        bool failed = DesktopHost.Native.SendInputs(
+            events,
+            () => true,
+            slice => { zeroCalls++; return 0; },
+            delayMs => true,
+            (sent, total) => { failSent = sent; failTotal = total; },
+            total => { throw new InvalidOperationException("must not report success"); });
+        Check(!failed && zeroCalls == DesktopHost.Native.MaxSendAttempts && failSent == 0 && failTotal == 4,
+            "permanent SendInput failure stops at bounded attempt count");
+
+        // Desktop switch mid-retry stops immediately without sending remaining events.
+        int allowedChecks = 0, switchedDispatches = 0;
+        bool switched = DesktopHost.Native.SendInputs(
+            events,
+            () => ++allowedChecks == 1,
+            slice => { switchedDispatches++; return 1; },
+            delayMs => true,
+            (sent, total) => { },
+            total => { throw new InvalidOperationException("must not report success after desktop switch"); });
+        Check(!switched && switchedDispatches == 1, "desktop switch during partial retry aborts cleanly");
     }
 
     private static void FormatFailureIncludesStackRedactsAndTrims()
