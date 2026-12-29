@@ -247,9 +247,9 @@
     "semantic_hash": ""
   },
   "desktop/DesktopHost.cs": {
-    "mtime": 1798571971.3847506,
-    "seen": 1798571984.0055976,
-    "ast_hash": "015873998904f690d10c442189ef2875",
+    "mtime": 1798577283.2308626,
+    "seen": 1798577409.2913234,
+    "ast_hash": "c0d80b169e3e3dc571d3d27aa563ee94",
     "semantic_hash": ""
   },
   "desktop/DesktopPower.cs": {
@@ -607,9 +607,9 @@
     "semantic_hash": ""
   },
   "test/desktop-session-host/WindowsDesktopDecision.cs": {
-    "mtime": 1798571971.4480143,
-    "seen": 1798571984.0055976,
-    "ast_hash": "512458d9555a8a2c025657f7fd6f4079",
+    "mtime": 1798577310.3408842,
+    "seen": 1798577409.2913234,
+    "ast_hash": "2f33b6910f17693bd6b0c47f50c08abd",
     "semantic_hash": ""
   },
   "test/phone-relay.test.mjs": {

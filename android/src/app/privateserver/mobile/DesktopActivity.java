@@ -2475,11 +2475,18 @@ public final class DesktopActivity extends LocalizedActivity {
     private void pointer(String operation) { queue(Remote.object("op", operation)); }
     private void press(int value, int mods) { queue(Remote.object("op", "key", "key", value, "mod", mods)); }
 
-    // Keep each text event below the server's limit and small enough to batch with other input.
-    private static final int MAX_TEXT_EVENT_UNITS = 500;
-    private static final int MAX_TYPED_UNITS = 8000;
+    private final DesktopKeyboard.Sink keyboardSink = new DesktopKeyboard.Sink() {
+        @Override public void onTextChunk(String chunk) {
+            queue(Remote.object("op", "text", "text", chunk));
+        }
+
+        @Override public void onKey(int vk, int modifiers) {
+            press(vk, modifiers);
+        }
+    };
 
     private void type(CharSequence value) {
+        if (value == null || value.length() == 0) return;
         if (stickyMods != 0 && value.length() == 1) {
             char ch = Character.toUpperCase(value.charAt(0));
             if (ch >= 'A' && ch <= 'Z') {
@@ -2491,17 +2498,7 @@ public final class DesktopActivity extends LocalizedActivity {
                 return;
             }
         }
-        int safeLength = Math.min(MAX_TYPED_UNITS, value.length());
-        if (safeLength > 0 && safeLength < value.length() && Character.isHighSurrogate(value.charAt(safeLength - 1))) {
-            safeLength--;
-        }
-        int index = 0;
-        while (index < safeLength) {
-            int end = Math.min(safeLength, index + MAX_TEXT_EVENT_UNITS);
-            if (end < safeLength && Character.isHighSurrogate(value.charAt(end - 1))) end--;
-            queue(Remote.object("op", "text", "text", value.subSequence(index, end).toString()));
-            index = end;
-        }
+        DesktopKeyboard.emitText(value, keyboardSink);
     }
 
     private void queue(JSONObject command) {
@@ -2513,7 +2510,7 @@ public final class DesktopActivity extends LocalizedActivity {
             if ("text".equals(operation)) {
                 String earlier = previous.optString("text");
                 String later = command.optString("text");
-                if (earlier.length() + later.length() <= MAX_TEXT_EVENT_UNITS) {
+                if (DesktopKeyboard.canCoalesceText(earlier, later)) {
                     events.removeLast();
                     command = Remote.object("op", "text", "text", earlier + later);
                 }
@@ -3171,42 +3168,84 @@ public final class DesktopActivity extends LocalizedActivity {
         @Override public InputConnection onCreateInputConnection(EditorInfo info) {
             info.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | InputType.TYPE_TEXT_FLAG_MULTI_LINE;
             info.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING | EditorInfo.IME_ACTION_NONE;
+            final DesktopKeyboard state = new DesktopKeyboard();
             return new BaseInputConnection(this, true) {
+                private void syncEditable() {
+                    Editable editable = getEditable();
+                    editable.clear();
+                    removeComposingSpans(editable);
+                    if (state.hasComposing()) {
+                        editable.append(state.composingText());
+                        setComposingSpans(editable);
+                        android.text.Selection.setSelection(editable, editable.length());
+                    }
+                }
+
+                @Override public boolean setComposingText(CharSequence text, int newCursorPosition) {
+                    state.setComposingText(text);
+                    syncEditable();
+                    return true;
+                }
+
                 @Override public boolean commitText(CharSequence value, int cursor) {
                     // The IME owns provisional text locally. Only the final replacement goes to Windows.
-                    String committed = value == null ? "" : value.toString();
-                    getEditable().clear();
-                    removeComposingSpans(getEditable());
-                    if (!committed.isEmpty()) type(committed);
+                    if (stickyMods != 0 && value != null && value.length() == 1) {
+                        state.clearComposing();
+                        syncEditable();
+                        type(value);
+                        return true;
+                    }
+                    state.commitText(value, keyboardSink);
+                    syncEditable();
                     return true;
                 }
 
                 @Override public boolean finishComposingText() {
                     // Some keyboards finalize a composition without a commitText call.
-                    Editable editable = getEditable();
-                    int start = getComposingSpanStart(editable), end = getComposingSpanEnd(editable);
-                    String committed = start >= 0 && end > start ? editable.subSequence(start, end).toString() : "";
-                    return commitText(committed, 1);
+                    state.finishComposingText(keyboardSink);
+                    syncEditable();
+                    return true;
                 }
 
                 @Override public void closeConnection() {
                     // Closing an obsolete connection must never forward its unfinished composition.
-                    getEditable().clear();
-                    removeComposingSpans(getEditable());
+                    state.clearComposing();
+                    syncEditable();
                     super.closeConnection();
                 }
 
                 @Override public boolean deleteSurroundingText(int left, int right) {
-                    for (int count = 0; count < Math.min(20, left); count++) press(8, 0);
-                    for (int count = 0; count < Math.min(20, right); count++) press(46, 0);
+                    state.deleteSurroundingText(left, right, keyboardSink);
+                    syncEditable();
                     return true;
                 }
 
                 @Override public boolean deleteSurroundingTextInCodePoints(int left, int right) {
-                    return deleteSurroundingText(left, right);
+                    state.deleteSurroundingTextInCodePoints(left, right, keyboardSink);
+                    syncEditable();
+                    return true;
                 }
 
-                @Override public boolean sendKeyEvent(KeyEvent event) { return event.getAction() != KeyEvent.ACTION_DOWN || keyEvent(event); }
+                @Override public boolean sendKeyEvent(KeyEvent event) {
+                    if (event.getAction() == KeyEvent.ACTION_MULTIPLE) {
+                        if (event.getKeyCode() == KeyEvent.KEYCODE_UNKNOWN && event.getCharacters() != null && !event.getCharacters().isEmpty()) {
+                            state.finishComposingText(keyboardSink);
+                            syncEditable();
+                            type(event.getCharacters());
+                        }
+                        return true;
+                    }
+                    if (event.getAction() != KeyEvent.ACTION_DOWN) return true;
+                    if (event.getKeyCode() == KeyEvent.KEYCODE_DEL && state.consumeBackspaceFromComposing()) {
+                        syncEditable();
+                        return true;
+                    }
+                    if (state.hasComposing() && !KeyEvent.isModifierKey(event.getKeyCode())) {
+                        state.finishComposingText(keyboardSink);
+                        syncEditable();
+                    }
+                    return keyEvent(event);
+                }
             };
         }
     }

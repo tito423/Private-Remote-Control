@@ -54,9 +54,9 @@
     "semantic_hash": ""
   },
   "android/src/app/privateserver/mobile/DesktopActivity.java": {
-    "mtime": 1798571971.3832395,
-    "seen": 1798571984.0055976,
-    "ast_hash": "8211239a9d51a51e129f893cdeb9c088",
+    "mtime": 1798577553.1025429,
+    "seen": 1798577578.8878272,
+    "ast_hash": "00c1bb12f0c8578d527fc0c21e240c50",
     "semantic_hash": ""
   },
   "android/src/app/privateserver/mobile/DesktopKeys.java": {
@@ -247,9 +247,9 @@
     "semantic_hash": ""
   },
   "desktop/DesktopHost.cs": {
-    "mtime": 1798577283.2308626,
-    "seen": 1798577409.2913234,
-    "ast_hash": "c0d80b169e3e3dc571d3d27aa563ee94",
+    "mtime": 1798577553.105543,
+    "seen": 1798577578.8878272,
+    "ast_hash": "f82a11947c81098ab852048d4590de8f",
     "semantic_hash": ""
   },
   "desktop/DesktopPower.cs": {
@@ -607,9 +607,9 @@
     "semantic_hash": ""
   },
   "test/desktop-session-host/WindowsDesktopDecision.cs": {
-    "mtime": 1798577310.3408842,
-    "seen": 1798577409.2913234,
-    "ast_hash": "2f33b6910f17693bd6b0c47f50c08abd",
+    "mtime": 1798577569.5857131,
+    "seen": 1798577578.8888323,
+    "ast_hash": "59b5d477c37cab191b237a437d59f646",
     "semantic_hash": ""
   },
   "test/phone-relay.test.mjs": {
@@ -673,9 +673,9 @@
     "semantic_hash": ""
   },
   "windows-app/PrivateServer.App/PrivateServer.App.csproj": {
-    "mtime": 1798572138.549106,
-    "seen": 1798572564.5881667,
-    "ast_hash": "f7ab90347063ed2a968888e777cb682e",
+    "mtime": 1798577550.2516131,
+    "seen": 1798577578.8888323,
+    "ast_hash": "a60684738f300f0a18958662f62d9dfa",
     "semantic_hash": ""
   },
   "windows-app/PrivateServer.App/StopBarWindow.xaml": {
@@ -1296,6 +1296,24 @@
     "mtime": 1798571971.4466507,
     "seen": 1798571984.0055976,
     "ast_hash": "6cc743c27d0da824c1863f6ba6ea5aba",
+    "semantic_hash": ""
+  },
+  "android/src/app/privateserver/mobile/DesktopKeyboard.java": {
+    "mtime": 1798577553.1035423,
+    "seen": 1798577578.8878272,
+    "ast_hash": "410e66e760eb2021ec6e398df46ebf86",
+    "semantic_hash": ""
+  },
+  "test/android-keyboard.test.mjs": {
+    "mtime": 1798577553.1574593,
+    "seen": 1798577578.8878272,
+    "ast_hash": "d18bf8e72f12aa7b7a0187e572efae35",
+    "semantic_hash": ""
+  },
+  "test/android-keyboard/DesktopKeyboardTest.java": {
+    "mtime": 1798577553.1574593,
+    "seen": 1798577578.8878272,
+    "ast_hash": "e12505c13c5b7ddc142d028fe42bcf25",
     "semantic_hash": ""
   }
 }
