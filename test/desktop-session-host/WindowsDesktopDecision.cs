@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.ServiceProcess;
@@ -39,6 +40,7 @@ internal static class WindowsDesktopDecision
     {
         OwnerOperationDecisions();
         TextIsBatchedWithoutSplittingPairs();
+        WasapiLoopbackCaptureAndConversionDecisions();
         StopBarFolds();
         Expect(SessionService.ConsoleLocked, "Default", false);
         Expect(SessionService.ConsoleLocked, "Winlogon", true);
@@ -539,5 +541,120 @@ internal static class WindowsDesktopDecision
     {
         if (SessionService.SelectRelayMode(state, user, full) != expected)
             throw new InvalidOperationException("Unexpected console relay decision: " + state + ", " + user + ", " + full);
+    }
+
+    private sealed class StubAudioClient : DesktopHost.WasapiLoopback.IAudioClient
+    {
+        public int Initialize(int shareMode, uint streamFlags, long hnsBufferDuration, long hnsPeriodicity, IntPtr pFormat, ref Guid audioSessionGuid) { return 0; }
+        public int GetBufferSize(out uint pNumBufferFrames) { pNumBufferFrames = 0; return 0; }
+        public int GetStreamLatency(out long phnsLatency) { phnsLatency = 0; return 0; }
+        public int GetCurrentPadding(out uint pNumPaddingFrames) { pNumPaddingFrames = 0; return 0; }
+        public int IsFormatSupported(int shareMode, IntPtr pFormat, out IntPtr ppClosestMatch) { ppClosestMatch = IntPtr.Zero; return 0; }
+        public int GetMixFormat(out IntPtr ppDeviceFormat) { ppDeviceFormat = IntPtr.Zero; return 0; }
+        public int GetDevicePeriod(out long phnsDefaultDevicePeriod, out long phnsMinimumDevicePeriod) { phnsDefaultDevicePeriod = 0; phnsMinimumDevicePeriod = 0; return 0; }
+        public int Start() { return 0; }
+        public int Stop() { return 0; }
+        public int Reset() { return 0; }
+        public int SetEventHandle(IntPtr eventHandle) { return 0; }
+        public int GetService(ref Guid riid, out object ppv) { ppv = null; return 0; }
+    }
+
+    private static void WasapiLoopbackCaptureAndConversionDecisions()
+    {
+        Type[] comInterfaces = typeof(DesktopHost.WasapiLoopback)
+            .GetNestedTypes(BindingFlags.Public | BindingFlags.NonPublic)
+            .Where(t => t.IsInterface && t.IsImport).ToArray();
+        Check(comInterfaces.Length >= 6, "WASAPI COM interfaces are declared");
+        foreach (Type iface in comInterfaces)
+        {
+            foreach (MethodInfo method in iface.GetMethods())
+            {
+                bool preserveSig = (method.GetMethodImplementationFlags() & MethodImplAttributes.PreserveSig) != 0;
+                Check(preserveSig, iface.Name + "." + method.Name + " must keep [PreserveSig] so COM status codes are not misread");
+            }
+        }
+
+        ApartmentState observedApartment = ApartmentState.Unknown;
+        int mtaExit = -1;
+        var staCaller = new Thread(delegate()
+        {
+            mtaExit = DesktopHost.WasapiLoopback.RunOnMta(delegate()
+            {
+                observedApartment = Thread.CurrentThread.GetApartmentState();
+                return 0;
+            });
+        });
+        staCaller.SetApartmentState(ApartmentState.STA);
+        staCaller.Start();
+        staCaller.Join();
+        Check(mtaExit == 0 && observedApartment == ApartmentState.MTA,
+            "STA callers hop onto an MTA thread before activating virtual loopback");
+
+        byte[] blob = DesktopHost.WasapiLoopback.BuildProcessLoopbackBlob(4242);
+        Check(blob.Length == 12 &&
+            BitConverter.ToInt32(blob, 0) == 1 &&
+            BitConverter.ToInt32(blob, 4) == 4242 &&
+            BitConverter.ToInt32(blob, 8) == 1,
+            "process-loopback blob excludes the helper process tree");
+
+        byte[] wfx = DesktopHost.WasapiLoopback.BuildPcm16WaveFormat(48000, 2);
+        int parsedRate, parsedCh;
+        bool parsedFloat;
+        Check(wfx.Length == 18 &&
+            DesktopHost.WasapiLoopback.TryParseMixFormat(wfx, out parsedRate, out parsedCh, out parsedFloat) &&
+            parsedRate == 48000 && parsedCh == 2 && !parsedFloat,
+            "16-bit stereo PCM WAVEFORMATEX round-trips cleanly");
+
+        byte[] header = DesktopHost.WasapiLoopback.BuildStreamHeader(48000, 2);
+        Check(header.SequenceEqual(new byte[] { 0, 0, 0xBB, 0x80, 0, 2, 0, 16 }),
+            "stream header encodes big-endian sample rate, channels, and 16-bit depth");
+
+        var processStub = new StubAudioClient();
+        var endpointStub = new StubAudioClient();
+        bool endpointCalled = false;
+        DesktopHost.WasapiLoopback.IAudioClient chosen;
+        int chosenRate, chosenCh;
+        bool chosenFloat;
+        bool okPrimary = DesktopHost.WasapiLoopback.SelectCaptureSource(
+            (out DesktopHost.WasapiLoopback.IAudioClient c, out int r, out int ch, out bool fl) =>
+                { c = processStub; r = 48000; ch = 2; fl = false; return true; },
+            (out DesktopHost.WasapiLoopback.IAudioClient c, out int r, out int ch, out bool fl) =>
+                { endpointCalled = true; c = endpointStub; r = 44100; ch = 2; fl = true; return true; },
+            out chosen, out chosenRate, out chosenCh, out chosenFloat);
+        Check(okPrimary && ReferenceEquals(chosen, processStub) && !endpointCalled && !chosenFloat && chosenRate == 48000,
+            "pre-mute process loopback is preferred over endpoint loopback");
+
+        bool okFallback = DesktopHost.WasapiLoopback.SelectCaptureSource(
+            (out DesktopHost.WasapiLoopback.IAudioClient c, out int r, out int ch, out bool fl) =>
+                { c = null; r = 0; ch = 0; fl = false; return false; },
+            (out DesktopHost.WasapiLoopback.IAudioClient c, out int r, out int ch, out bool fl) =>
+                { c = endpointStub; r = 44100; ch = 2; fl = true; return true; },
+            out chosen, out chosenRate, out chosenCh, out chosenFloat);
+        Check(okFallback && ReferenceEquals(chosen, endpointStub) && chosenFloat && chosenRate == 44100,
+            "endpoint loopback acts as fallback when virtual process loopback is unavailable");
+
+        byte[] floatSrc = new byte[16];
+        Buffer.BlockCopy(BitConverter.GetBytes(0.5f), 0, floatSrc, 0, 4);
+        Buffer.BlockCopy(BitConverter.GetBytes(-1.75f), 0, floatSrc, 4, 4);
+        Buffer.BlockCopy(BitConverter.GetBytes(float.NaN), 0, floatSrc, 8, 4);
+        Buffer.BlockCopy(BitConverter.GetBytes(2.25f), 0, floatSrc, 12, 4);
+        byte[] dest = new byte[8];
+        int written = DesktopHost.WasapiLoopback.ConvertPacketToPcm16(floatSrc, 2, 2, 2, true, 0u, dest);
+        Check(written == 8 &&
+            BitConverter.ToInt16(dest, 0) == 16383 &&
+            BitConverter.ToInt16(dest, 2) == -32767 &&
+            BitConverter.ToInt16(dest, 4) == 0 &&
+            BitConverter.ToInt16(dest, 6) == 32767,
+            "float32 packets clamp out-of-range values and silence NaN samples");
+
+        DesktopHost.WasapiLoopback.ConvertPacketToPcm16(floatSrc, 2, 2, 2, true, DesktopHost.WasapiLoopback.SilentBufferFlag, dest);
+        Check(dest.All(b => b == 0), "AUDCLNT_BUFFERFLAGS_SILENT clears dirty output bytes");
+
+        byte[] pcmSrc = new byte[4];
+        Buffer.BlockCopy(BitConverter.GetBytes((short)12345), 0, pcmSrc, 0, 2);
+        Buffer.BlockCopy(BitConverter.GetBytes((short)-23456), 0, pcmSrc, 2, 2);
+        DesktopHost.WasapiLoopback.ConvertPacketToPcm16(pcmSrc, 1, 2, 2, false, 0u, dest);
+        Check(BitConverter.ToInt16(dest, 0) == 12345 && BitConverter.ToInt16(dest, 2) == -23456,
+            "16-bit PCM packets pass through intact");
     }
 }

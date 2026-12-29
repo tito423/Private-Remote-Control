@@ -1354,55 +1354,277 @@ internal static class DesktopHost
         }
     }
 
-    private static class WasapiLoopback
+    internal static class WasapiLoopback
     {
-        private const int AUDCLNT_SHAREMODE_SHARED = 0;
-        private const uint AUDCLNT_STREAMFLAGS_LOOPBACK = 0x00020000;
-        private const uint AUDCLNT_BUFFERFLAGS_SILENT = 0x2;
-        private const ushort WAVE_FORMAT_PCM = 1;
-        private const ushort WAVE_FORMAT_IEEE_FLOAT = 3;
-        private const ushort WAVE_FORMAT_EXTENSIBLE = 0xFFFE;
-        private static readonly Guid KSDATAFORMAT_SUBTYPE_IEEE_FLOAT = new Guid("00000003-0000-0010-8000-00aa00389b71");
+        private const int SharedMode = 0;
+        private const uint LoopbackFlag = 0x00020000u;
+        // Auto-convert to 16-bit PCM with the default-quality resampler for virtual process loopback.
+        private const uint ProcessLoopbackFlags = LoopbackFlag | 0x80000000u | 0x08000000u;
+        internal const uint SilentBufferFlag = 0x2u;
+        private const ushort FormatPcm = 1;
+        private const ushort FormatIeeeFloat = 3;
+        private const ushort FormatExtensible = 0xFFFE;
+        // Standard mixer rate used when no physical render endpoint is active.
+        private const int DefaultSampleRate = 48000;
+        private const int MinSampleRate = 8000;
+        private const int MaxSampleRate = 192000;
+        private const int StereoChannels = 2;
+        private const int OutputBitsPerSample = 16;
+        // 200 ms shared ring buffer absorbs scheduler jitter without adding playback lag.
+        private const long BufferDuration100Ns = 2000000;
+        // Bounded below desktop.mjs's 6 s startup deadline so fallback still has room to run.
+        private const int ActivationTimeoutMs = 2500;
+        private const short PropVariantBlobTag = 65;
+        private const int ProcessLoopbackActivationKind = 1;
+        private const int ExcludeTargetProcessTree = 1;
+        private const string ProcessLoopbackPath = @"VAD\Process_Loopback";
+
+        private static readonly Guid SubtypePcm = new Guid("00000001-0000-0010-8000-00aa00389b71");
+        private static readonly Guid SubtypeIeeeFloat = new Guid("00000003-0000-0010-8000-00aa00389b71");
+
+        internal delegate bool LoopbackOpener(out IAudioClient client, out int sampleRate, out int inChannels, out bool isFloat);
 
         [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
         private class MMDeviceEnumeratorCom { }
 
         [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("A95664D2-9614-4F35-A746-DE8DB63617E6")]
-        private interface IMMDeviceEnumerator
+        internal interface IMMDeviceEnumerator
         {
-            int EnumAudioEndpoints(int dataFlow, int dwStateMask, out IntPtr ppDevices);
-            int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppEndpoint);
+            [PreserveSig] int EnumAudioEndpoints(int dataFlow, int dwStateMask, out IntPtr ppDevices);
+            [PreserveSig] int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppEndpoint);
         }
 
         [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("D666063F-1587-4E43-81F1-B948E807363F")]
-        private interface IMMDevice
+        internal interface IMMDevice
         {
-            int Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
+            [PreserveSig] int Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
         }
 
         [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2")]
-        private interface IAudioClient
+        internal interface IAudioClient
         {
-            int Initialize(int shareMode, uint streamFlags, long hnsBufferDuration, long hnsPeriodicity, IntPtr pFormat, ref Guid audioSessionGuid);
-            int GetBufferSize(out uint pNumBufferFrames);
-            int GetStreamLatency(out long phnsLatency);
-            int GetCurrentPadding(out uint pNumPaddingFrames);
-            int IsFormatSupported(int shareMode, IntPtr pFormat, out IntPtr ppClosestMatch);
-            int GetMixFormat(out IntPtr ppDeviceFormat);
-            int GetDevicePeriod(out long phnsDefaultDevicePeriod, out long phnsMinimumDevicePeriod);
-            int Start();
-            int Stop();
-            int Reset();
-            int SetEventHandle(IntPtr eventHandle);
-            int GetService(ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object ppv);
+            [PreserveSig] int Initialize(int shareMode, uint streamFlags, long hnsBufferDuration, long hnsPeriodicity, IntPtr pFormat, ref Guid audioSessionGuid);
+            [PreserveSig] int GetBufferSize(out uint pNumBufferFrames);
+            [PreserveSig] int GetStreamLatency(out long phnsLatency);
+            [PreserveSig] int GetCurrentPadding(out uint pNumPaddingFrames);
+            [PreserveSig] int IsFormatSupported(int shareMode, IntPtr pFormat, out IntPtr ppClosestMatch);
+            [PreserveSig] int GetMixFormat(out IntPtr ppDeviceFormat);
+            [PreserveSig] int GetDevicePeriod(out long phnsDefaultDevicePeriod, out long phnsMinimumDevicePeriod);
+            [PreserveSig] int Start();
+            [PreserveSig] int Stop();
+            [PreserveSig] int Reset();
+            [PreserveSig] int SetEventHandle(IntPtr eventHandle);
+            [PreserveSig] int GetService(ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object ppv);
         }
 
         [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("C8ADBD64-E71E-48a0-A4DE-185C395CD317")]
-        private interface IAudioCaptureClient
+        internal interface IAudioCaptureClient
         {
-            int GetBuffer(out IntPtr ppData, out uint pNumFramesToRead, out uint pdwFlags, out ulong pu64DevicePosition, out ulong pu64QPCPosition);
-            int ReleaseBuffer(uint numFramesRead);
-            int GetNextPacketSize(out uint pNumFramesInNextPacket);
+            [PreserveSig] int GetBuffer(out IntPtr ppData, out uint pNumFramesToRead, out uint pdwFlags, out ulong pu64DevicePosition, out ulong pu64QPCPosition);
+            [PreserveSig] int ReleaseBuffer(uint numFramesRead);
+            [PreserveSig] int GetNextPacketSize(out uint pNumFramesInNextPacket);
+        }
+
+        [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("94ea2b94-e9cc-49e0-c0ff-ee64ca8f5b90")]
+        internal interface IAgileMarker { }
+
+        [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("72A22D78-CDE4-431D-B8CC-843A71199B6D")]
+        internal interface IAsyncActivation
+        {
+            [PreserveSig] int GetResult(out int status, [MarshalAs(UnmanagedType.IUnknown)] out object instance);
+        }
+
+        [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("41D949AB-9862-444A-80F6-C261334DA5EB")]
+        internal interface IActivationCallback
+        {
+            [PreserveSig] int Completed(IAsyncActivation operation);
+        }
+
+        [DllImport("mmdevapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern int ActivateAudioInterfaceAsync(string devicePath, ref Guid interfaceId,
+            IntPtr activationParams, IActivationCallback callback, out IAsyncActivation operation);
+
+        private sealed class ActivationWaiter : IActivationCallback, IAgileMarker
+        {
+            private readonly ManualResetEvent gate = new ManualResetEvent(false);
+            private int state; // 0 = waiting, 1 = caller timed out, 2 = callback finished
+            internal int Status = -1;
+            internal object Instance;
+
+            public int Completed(IAsyncActivation operation)
+            {
+                object activated = null;
+                int hr;
+                try { operation.GetResult(out hr, out activated); }
+                catch (Exception ex) { hr = Marshal.GetHRForException(ex); }
+
+                if (Interlocked.CompareExchange(ref this.state, 2, 0) == 0)
+                {
+                    this.Status = hr;
+                    this.Instance = activated;
+                    try { this.gate.Set(); } catch { }
+                }
+                else
+                {
+                    if (activated != null && Marshal.IsComObject(activated)) Marshal.ReleaseComObject(activated);
+                    this.gate.Close();
+                }
+                return 0;
+            }
+
+            internal bool Wait(int timeoutMs)
+            {
+                if (this.gate.WaitOne(timeoutMs))
+                {
+                    this.gate.Close();
+                    return true;
+                }
+                if (Interlocked.CompareExchange(ref this.state, 1, 0) == 2)
+                {
+                    this.gate.Close();
+                    return true;
+                }
+                return false;
+            }
+        }
+
+        internal static int RunOnMta(Func<int> work)
+        {
+            if (Thread.CurrentThread.GetApartmentState() == ApartmentState.MTA) return work();
+            int result = 5;
+            Exception failure = null;
+            var worker = new Thread(delegate()
+            {
+                try { result = work(); }
+                catch (Exception ex) { failure = ex; }
+            }) { IsBackground = true };
+            worker.SetApartmentState(ApartmentState.MTA);
+            worker.Start();
+            worker.Join();
+            if (failure != null) return 5;
+            return result;
+        }
+
+        internal static byte[] BuildProcessLoopbackBlob(int excludedPid)
+        {
+            byte[] blob = new byte[12];
+            Buffer.BlockCopy(BitConverter.GetBytes(ProcessLoopbackActivationKind), 0, blob, 0, 4);
+            Buffer.BlockCopy(BitConverter.GetBytes(excludedPid), 0, blob, 4, 4);
+            Buffer.BlockCopy(BitConverter.GetBytes(ExcludeTargetProcessTree), 0, blob, 8, 4);
+            return blob;
+        }
+
+        internal static byte[] BuildPcm16WaveFormat(int sampleRate, int channels)
+        {
+            int blockAlign = channels * (OutputBitsPerSample / 8);
+            int avgBytesPerSec = sampleRate * blockAlign;
+            byte[] wfx = new byte[18];
+            Buffer.BlockCopy(BitConverter.GetBytes((ushort)FormatPcm), 0, wfx, 0, 2);
+            Buffer.BlockCopy(BitConverter.GetBytes((ushort)channels), 0, wfx, 2, 2);
+            Buffer.BlockCopy(BitConverter.GetBytes(sampleRate), 0, wfx, 4, 4);
+            Buffer.BlockCopy(BitConverter.GetBytes(avgBytesPerSec), 0, wfx, 8, 4);
+            Buffer.BlockCopy(BitConverter.GetBytes((ushort)blockAlign), 0, wfx, 12, 2);
+            Buffer.BlockCopy(BitConverter.GetBytes((ushort)OutputBitsPerSample), 0, wfx, 14, 2);
+            return wfx;
+        }
+
+        internal static byte[] BuildStreamHeader(int sampleRate, int outChannels)
+        {
+            return new byte[] {
+                (byte)(sampleRate >> 24), (byte)(sampleRate >> 16), (byte)(sampleRate >> 8), (byte)sampleRate,
+                (byte)(outChannels >> 8), (byte)outChannels,
+                0, OutputBitsPerSample
+            };
+        }
+
+        internal static bool TryParseMixFormat(byte[] formatBytes, out int sampleRate, out int inChannels, out bool isFloat)
+        {
+            sampleRate = 0;
+            inChannels = 0;
+            isFloat = false;
+            if (formatBytes == null || formatBytes.Length < 16) return false;
+
+            ushort formatTag = BitConverter.ToUInt16(formatBytes, 0);
+            inChannels = BitConverter.ToUInt16(formatBytes, 2);
+            sampleRate = BitConverter.ToInt32(formatBytes, 4);
+            ushort bitsPerSample = BitConverter.ToUInt16(formatBytes, 14);
+            if (sampleRate < MinSampleRate || sampleRate > MaxSampleRate || inChannels < 1 || inChannels > 8) return false;
+
+            if (formatTag == FormatIeeeFloat && bitsPerSample == 32) { isFloat = true; return true; }
+            if (formatTag == FormatPcm && bitsPerSample == 16) { isFloat = false; return true; }
+            if (formatTag == FormatExtensible && formatBytes.Length >= 40 && BitConverter.ToUInt16(formatBytes, 16) >= 22)
+            {
+                byte[] subBytes = new byte[16];
+                Buffer.BlockCopy(formatBytes, 24, subBytes, 0, 16);
+                Guid sub = new Guid(subBytes);
+                if (sub == SubtypeIeeeFloat && bitsPerSample == 32) { isFloat = true; return true; }
+                if (sub == SubtypePcm && bitsPerSample == 16) { isFloat = false; return true; }
+            }
+            return false;
+        }
+
+        internal static int ConvertPacketToPcm16(byte[] sourceBytes, int frames, int inChannels, int outChannels,
+            bool isFloat, uint flags, byte[] destination)
+        {
+            int outBytes = frames * outChannels * 2;
+            if ((flags & SilentBufferFlag) != 0 || sourceBytes == null)
+            {
+                Array.Clear(destination, 0, outBytes);
+                return outBytes;
+            }
+            if (!isFloat && inChannels == outChannels)
+            {
+                Buffer.BlockCopy(sourceBytes, 0, destination, 0, outBytes);
+                return outBytes;
+            }
+            int pos = 0;
+            if (isFloat)
+            {
+                int frameStride = inChannels * 4;
+                for (int f = 0; f < frames; f++)
+                {
+                    int baseOffset = f * frameStride;
+                    for (int c = 0; c < outChannels; c++)
+                    {
+                        float s = BitConverter.ToSingle(sourceBytes, baseOffset + c * 4);
+                        if (float.IsNaN(s)) s = 0f;
+                        else if (s > 1f) s = 1f;
+                        else if (s < -1f) s = -1f;
+                        short v = (short)(s * 32767f);
+                        destination[pos++] = (byte)(v & 0xFF);
+                        destination[pos++] = (byte)((v >> 8) & 0xFF);
+                    }
+                }
+            }
+            else
+            {
+                int frameStride = inChannels * 2;
+                for (int f = 0; f < frames; f++)
+                {
+                    int baseOffset = f * frameStride;
+                    for (int c = 0; c < outChannels; c++)
+                    {
+                        int src = baseOffset + c * 2;
+                        destination[pos++] = sourceBytes[src];
+                        destination[pos++] = sourceBytes[src + 1];
+                    }
+                }
+            }
+            return outBytes;
+        }
+
+        internal static bool SelectCaptureSource(LoopbackOpener openProcessLoopback, LoopbackOpener openEndpointLoopback,
+            out IAudioClient client, out int sampleRate, out int inChannels, out bool isFloat)
+        {
+            if (openProcessLoopback != null && openProcessLoopback(out client, out sampleRate, out inChannels, out isFloat))
+                return true;
+            if (openEndpointLoopback != null && openEndpointLoopback(out client, out sampleRate, out inChannels, out isFloat))
+                return true;
+            client = null;
+            sampleRate = 0;
+            inChannels = 0;
+            isFloat = false;
+            return false;
         }
 
         internal static int StreamToStdout()
@@ -1428,135 +1650,252 @@ internal static class DesktopHost
 
         internal static int StreamAudio(Stream output, Func<bool> captureAllowed, Action started)
         {
-            IMMDeviceEnumerator enumerator = null;
+            return RunOnMta(() => StreamAudioCore(output, captureAllowed, started));
+        }
+
+        private static byte[] CopyMixFormatBytes(IntPtr formatPtr)
+        {
+            ushort tag = (ushort)Marshal.ReadInt16(formatPtr, 0);
+            int length = 16;
+            if (tag == FormatExtensible)
+            {
+                ushort extra = (ushort)Marshal.ReadInt16(formatPtr, 16);
+                length = extra >= 22 ? 40 : 18;
+            }
+            byte[] raw = new byte[length];
+            Marshal.Copy(formatPtr, raw, 0, length);
+            return raw;
+        }
+
+        private static int ReadPreferredSampleRate(IMMDeviceEnumerator enumerator)
+        {
             IMMDevice device = null;
             IAudioClient client = null;
-            IAudioCaptureClient capture = null;
             IntPtr formatPtr = IntPtr.Zero;
             try
             {
-                enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
-                int hr = enumerator.GetDefaultAudioEndpoint(0, 0, out device); // eRender=0, eConsole=0
-                if (hr != 0 || device == null) return 3;
+                if (enumerator == null || enumerator.GetDefaultAudioEndpoint(0, 0, out device) != 0 || device == null)
+                    return DefaultSampleRate;
+                Guid iid = typeof(IAudioClient).GUID;
+                object obj;
+                if (device.Activate(ref iid, 23, IntPtr.Zero, out obj) != 0 || obj == null)
+                    return DefaultSampleRate;
+                client = (IAudioClient)obj;
+                if (client.GetMixFormat(out formatPtr) != 0 || formatPtr == IntPtr.Zero)
+                    return DefaultSampleRate;
+                int rate = Marshal.ReadInt32(formatPtr, 4);
+                return rate >= MinSampleRate && rate <= MaxSampleRate ? rate : DefaultSampleRate;
+            }
+            catch
+            {
+                return DefaultSampleRate;
+            }
+            finally
+            {
+                if (formatPtr != IntPtr.Zero) Marshal.FreeCoTaskMem(formatPtr);
+                if (client != null) Marshal.ReleaseComObject(client);
+                if (device != null) Marshal.ReleaseComObject(device);
+            }
+        }
 
-                Guid iidAudioClient = new Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2");
-                object clientObj;
-                hr = device.Activate(ref iidAudioClient, 23, IntPtr.Zero, out clientObj);
-                if (hr != 0 || clientObj == null) return 3;
-                client = (IAudioClient)clientObj;
+        private static bool TryInitializePcm16(IAudioClient client, int rate)
+        {
+            byte[] wfx = BuildPcm16WaveFormat(rate, StereoChannels);
+            IntPtr wfxPtr = Marshal.AllocHGlobal(wfx.Length);
+            try
+            {
+                Marshal.Copy(wfx, 0, wfxPtr, wfx.Length);
+                Guid session = Guid.Empty;
+                return client.Initialize(SharedMode, ProcessLoopbackFlags, BufferDuration100Ns, 0, wfxPtr, ref session) == 0;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(wfxPtr);
+            }
+        }
 
-                hr = client.GetMixFormat(out formatPtr);
-                if (hr != 0 || formatPtr == IntPtr.Zero) return 3;
+        private static bool TryOpenProcessLoopback(int preferredRate, int excludedPid,
+            out IAudioClient client, out int sampleRate, out int inChannels, out bool isFloat)
+        {
+            client = null;
+            sampleRate = 0;
+            inChannels = 0;
+            isFloat = false;
+            IntPtr propMem = IntPtr.Zero;
+            IAsyncActivation operation = null;
+            IAudioClient activated = null;
+            try
+            {
+                byte[] blob = BuildProcessLoopbackBlob(excludedPid);
+                propMem = Marshal.AllocHGlobal(32 + blob.Length);
+                for (int i = 0; i < 32; i++) Marshal.WriteByte(propMem, i, 0);
+                IntPtr blobPtr = new IntPtr(propMem.ToInt64() + 32);
+                Marshal.Copy(blob, 0, blobPtr, blob.Length);
+                Marshal.WriteInt16(propMem, 0, PropVariantBlobTag);
+                Marshal.WriteInt32(propMem, 8, blob.Length);
+                Marshal.WriteIntPtr(propMem, 16, blobPtr);
 
-                ushort formatTag = (ushort)Marshal.ReadInt16(formatPtr, 0);
-                ushort inChannels = (ushort)Marshal.ReadInt16(formatPtr, 2);
-                int sampleRate = Marshal.ReadInt32(formatPtr, 4);
-                ushort bitsPerSample = (ushort)Marshal.ReadInt16(formatPtr, 14);
-                bool isFloat = formatTag == WAVE_FORMAT_IEEE_FLOAT;
-                if (formatTag == WAVE_FORMAT_EXTENSIBLE)
+                var waiter = new ActivationWaiter();
+                Guid iid = typeof(IAudioClient).GUID;
+                if (ActivateAudioInterfaceAsync(ProcessLoopbackPath, ref iid, propMem, waiter, out operation) != 0)
+                    return false;
+                if (!waiter.Wait(ActivationTimeoutMs) || waiter.Status != 0 || waiter.Instance == null)
+                    return false;
+                activated = (IAudioClient)waiter.Instance;
+
+                int rate = preferredRate;
+                if (!TryInitializePcm16(activated, rate))
                 {
-                    byte[] subBytes = new byte[16];
-                    Marshal.Copy(new IntPtr(formatPtr.ToInt64() + 24), subBytes, 0, 16);
-                    isFloat = new Guid(subBytes) == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
+                    if (rate == DefaultSampleRate || !TryInitializePcm16(activated, DefaultSampleRate))
+                        return false;
+                    rate = DefaultSampleRate;
                 }
-                if (sampleRate < 8000 || sampleRate > 192000 || inChannels < 1 || inChannels > 8) return 3;
-                if (!isFloat && !(formatTag == WAVE_FORMAT_PCM && bitsPerSample == 16)) return 3;
+                client = activated;
+                activated = null;
+                sampleRate = rate;
+                inChannels = StereoChannels;
+                isFloat = false;
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                if (activated != null) Marshal.ReleaseComObject(activated);
+                if (operation != null) Marshal.ReleaseComObject(operation);
+                if (propMem != IntPtr.Zero) Marshal.FreeHGlobal(propMem);
+            }
+        }
 
-                Guid sessionGuid = Guid.Empty;
-                hr = client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 2000000, 0, formatPtr, ref sessionGuid);
-                if (hr != 0) return 3;
+        private static bool TryOpenEndpointLoopback(IMMDeviceEnumerator enumerator,
+            out IAudioClient client, out int sampleRate, out int inChannels, out bool isFloat)
+        {
+            client = null;
+            sampleRate = 0;
+            inChannels = 0;
+            isFloat = false;
+            IMMDevice device = null;
+            IAudioClient candidate = null;
+            IntPtr formatPtr = IntPtr.Zero;
+            try
+            {
+                if (enumerator == null || enumerator.GetDefaultAudioEndpoint(0, 0, out device) != 0 || device == null)
+                    return false;
+                Guid iid = typeof(IAudioClient).GUID;
+                object obj;
+                if (device.Activate(ref iid, 23, IntPtr.Zero, out obj) != 0 || obj == null)
+                    return false;
+                candidate = (IAudioClient)obj;
+                if (candidate.GetMixFormat(out formatPtr) != 0 || formatPtr == IntPtr.Zero)
+                    return false;
 
-                Guid iidCapture = new Guid("C8ADBD64-E71E-48a0-A4DE-185C395CD317");
+                int parsedRate, parsedChannels;
+                bool parsedFloat;
+                if (!TryParseMixFormat(CopyMixFormatBytes(formatPtr), out parsedRate, out parsedChannels, out parsedFloat))
+                    return false;
+
+                Guid session = Guid.Empty;
+                if (candidate.Initialize(SharedMode, LoopbackFlag, BufferDuration100Ns, 0, formatPtr, ref session) != 0)
+                    return false;
+
+                client = candidate;
+                candidate = null;
+                sampleRate = parsedRate;
+                inChannels = parsedChannels;
+                isFloat = parsedFloat;
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                if (formatPtr != IntPtr.Zero) Marshal.FreeCoTaskMem(formatPtr);
+                if (candidate != null) Marshal.ReleaseComObject(candidate);
+                if (device != null) Marshal.ReleaseComObject(device);
+            }
+        }
+
+        private static int StreamAudioCore(Stream output, Func<bool> captureAllowed, Action started)
+        {
+            IMMDeviceEnumerator enumerator = null;
+            IAudioClient client = null;
+            IAudioCaptureClient capture = null;
+            try
+            {
+                try { enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom(); }
+                catch { enumerator = null; }
+
+                int preferredRate = ReadPreferredSampleRate(enumerator);
+                int selfPid = Process.GetCurrentProcess().Id;
+                int sampleRate, inChannels;
+                bool isFloat;
+                bool opened = SelectCaptureSource(
+                    (out IAudioClient c, out int r, out int ch, out bool fl) =>
+                        TryOpenProcessLoopback(preferredRate, selfPid, out c, out r, out ch, out fl),
+                    (out IAudioClient c, out int r, out int ch, out bool fl) =>
+                        TryOpenEndpointLoopback(enumerator, out c, out r, out ch, out fl),
+                    out client, out sampleRate, out inChannels, out isFloat);
+                if (!opened || client == null) return 3;
+
+                Guid iidCapture = typeof(IAudioCaptureClient).GUID;
                 object captureObj;
-                hr = client.GetService(ref iidCapture, out captureObj);
-                if (hr != 0 || captureObj == null) return 3;
+                if (client.GetService(ref iidCapture, out captureObj) != 0 || captureObj == null) return 3;
                 capture = (IAudioCaptureClient)captureObj;
 
-                int outChannels = inChannels >= 2 ? 2 : 1;
-                hr = client.Start();
-                if (hr != 0) return 3;
+                int outChannels = inChannels >= StereoChannels ? StereoChannels : 1;
+                int inFrameBytes = inChannels * (isFloat ? 4 : 2);
+                if (client.Start() != 0) return 3;
 
                 if (!captureAllowed()) return 3;
                 if (started != null) started();
+
+                byte[] header = BuildStreamHeader(sampleRate, outChannels);
+                output.Write(header, 0, header.Length);
+                output.Flush();
+
+                byte[] rawBuf = new byte[65536];
+                byte[] pcmBuf = new byte[65536];
+
+                while (captureAllowed())
                 {
-                    byte[] header = {
-                        (byte)(sampleRate >> 24), (byte)(sampleRate >> 16), (byte)(sampleRate >> 8), (byte)sampleRate,
-                        (byte)(outChannels >> 8), (byte)outChannels,
-                        0, 16
-                    };
-                    output.Write(header, 0, header.Length);
-                    output.Flush();
-
-                    byte[] pcmBuf = new byte[65536];
-                    float[] floatBuf = new float[16384];
-                    short[] shortBuf = new short[16384];
-
-                    while (captureAllowed())
+                    Thread.Sleep(10);
+                    uint packetFrames;
+                    while (captureAllowed() && capture.GetNextPacketSize(out packetFrames) == 0 && packetFrames > 0)
                     {
-                        Thread.Sleep(10);
-                        uint packetFrames;
-                        while (captureAllowed() && capture.GetNextPacketSize(out packetFrames) == 0 && packetFrames > 0)
+                        IntPtr dataPtr;
+                        uint framesRead;
+                        uint flags;
+                        ulong devPos, qpcPos;
+                        if (capture.GetBuffer(out dataPtr, out framesRead, out flags, out devPos, out qpcPos) != 0) break;
+                        try
                         {
-                            IntPtr dataPtr;
-                            uint framesRead;
-                            uint flags;
-                            ulong devPos, qpcPos;
-                            if (capture.GetBuffer(out dataPtr, out framesRead, out flags, out devPos, out qpcPos) != 0) break;
-                            try
+                            if (framesRead == 0) continue;
+                            int frameCount = (int)framesRead;
+                            int outBytes = frameCount * outChannels * 2;
+                            if (pcmBuf.Length < outBytes) pcmBuf = new byte[outBytes];
+
+                            byte[] srcBytes = null;
+                            if ((flags & SilentBufferFlag) == 0 && dataPtr != IntPtr.Zero)
                             {
-                                int outBytes = (int)framesRead * outChannels * 2;
-                                if (pcmBuf.Length < outBytes) pcmBuf = new byte[outBytes];
-                                if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || dataPtr == IntPtr.Zero)
-                                {
-                                    Array.Clear(pcmBuf, 0, outBytes);
-                                }
-                                else if (isFloat)
-                                {
-                                    int sampleCount = (int)framesRead * inChannels;
-                                    if (floatBuf.Length < sampleCount) floatBuf = new float[sampleCount];
-                                    Marshal.Copy(dataPtr, floatBuf, 0, sampleCount);
-                                    int pos = 0;
-                                    for (int f = 0; f < (int)framesRead; f++)
-                                    {
-                                        int baseIdx = f * inChannels;
-                                        for (int c = 0; c < outChannels; c++)
-                                        {
-                                            float s = floatBuf[baseIdx + c];
-                                            if (s > 1f) s = 1f;
-                                            else if (s < -1f) s = -1f;
-                                            short v = (short)(s * 32767f);
-                                            pcmBuf[pos++] = (byte)(v & 0xFF);
-                                            pcmBuf[pos++] = (byte)((v >> 8) & 0xFF);
-                                        }
-                                    }
-                                }
-                                else
-                                {
-                                    int sampleCount = (int)framesRead * inChannels;
-                                    if (shortBuf.Length < sampleCount) shortBuf = new short[sampleCount];
-                                    Marshal.Copy(dataPtr, shortBuf, 0, sampleCount);
-                                    int pos = 0;
-                                    for (int f = 0; f < (int)framesRead; f++)
-                                    {
-                                        int baseIdx = f * inChannels;
-                                        for (int c = 0; c < outChannels; c++)
-                                        {
-                                            short v = shortBuf[baseIdx + c];
-                                            pcmBuf[pos++] = (byte)(v & 0xFF);
-                                            pcmBuf[pos++] = (byte)((v >> 8) & 0xFF);
-                                        }
-                                    }
-                                }
-                                if (!captureAllowed()) return 3;
-                                output.Write(pcmBuf, 0, outBytes);
+                                int rawBytes = frameCount * inFrameBytes;
+                                if (rawBuf.Length < rawBytes) rawBuf = new byte[rawBytes];
+                                Marshal.Copy(dataPtr, rawBuf, 0, rawBytes);
+                                srcBytes = rawBuf;
                             }
-                            finally
-                            {
-                                capture.ReleaseBuffer(framesRead);
-                            }
+                            ConvertPacketToPcm16(srcBytes, frameCount, inChannels, outChannels, isFloat, flags, pcmBuf);
+                            if (!captureAllowed()) return 3;
+                            output.Write(pcmBuf, 0, outBytes);
                         }
-                        output.Flush();
+                        finally
+                        {
+                            capture.ReleaseBuffer(framesRead);
+                        }
                     }
+                    output.Flush();
                 }
                 return 0;
             }
@@ -1568,8 +1907,6 @@ internal static class DesktopHost
             {
                 if (client != null) { try { client.Stop(); } catch { } Marshal.ReleaseComObject(client); }
                 if (capture != null) Marshal.ReleaseComObject(capture);
-                if (formatPtr != IntPtr.Zero) Marshal.FreeCoTaskMem(formatPtr);
-                if (device != null) Marshal.ReleaseComObject(device);
                 if (enumerator != null) Marshal.ReleaseComObject(enumerator);
             }
         }
