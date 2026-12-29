@@ -5,6 +5,8 @@ const HEARTBEAT_MS = 1000
 const DEAD_PATH_MS = 4200
 const TOKEN_MS = 60_000
 const MAX_BACKLOG = 12 * 1024 * 1024
+// Grace window so the phone can read the final session-ended packet before the socket is destroyed.
+const END_FLUSH_TIMEOUT_MS = 300
 
 function digest(token) {
   return createHash('sha256').update(token).digest('hex')
@@ -62,7 +64,9 @@ export class DesktopResume {
   resume(response, headers, device, token) {
     if (!this.matches(device) || !/^[\w-]{43}$/.test(token) || !(this.tokens.get(digest(token)) > this.now()) ||
         (!this.response && !(this.detachedUntil > this.now()))) {
-      throw failure(410, 'Desktop session cannot be resumed.')
+      throw failure(410, 'Desktop session cannot be resumed.', {
+        reason: 'resume-rejected', category: 'stopped', retryable: false,
+      })
     }
     // A valid token and the original device's signature authorize replacing the old socket.
     // After a network switch, that socket can still appear open on the server.
@@ -111,11 +115,22 @@ export class DesktopResume {
     else this.write(eventPacket({ type: 'heartbeat', resume: this.issue() }))
   }
 
-  stop() {
+  stop(endEvent = null) {
     clearInterval(this.timer)
+    this.timer = null
     this.tokens.clear()
     const response = this.response
     this.response = null
-    response?.destroy()
+    if (!response) return
+    if (endEvent && !response.destroyed && !response.writableEnded) {
+      try {
+        response.write(eventPacket({ type: 'session-ended', ...endEvent }))
+        response.end()
+        const forceClose = setTimeout(() => { try { response.destroy() } catch {} }, END_FLUSH_TIMEOUT_MS).unref()
+        response.once('close', () => clearTimeout(forceClose))
+        return
+      } catch {}
+    }
+    response.destroy()
   }
 }

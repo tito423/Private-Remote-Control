@@ -12,8 +12,8 @@ const nameCollator = new Intl.Collator('ar', { numeric: true })
 const allowedKinds = new Set(['', 'folder', 'image', 'video', 'audio', 'text', 'pdf', 'file'])
 const subtitleExtensions = new Set(['srt', 'ass', 'ssa', 'vtt'])
 
-export function failure(status, message) {
-  return Object.assign(new Error(message), { status })
+export function failure(status, message, details = null) {
+  return Object.assign(new Error(message), details ? { status, details } : { status })
 }
 
 export const type = (name) => {
