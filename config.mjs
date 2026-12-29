@@ -1,3 +1,4 @@
+import { existsSync, statSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { createServiceAclProtector, protectPath, validOwnerSid } from './audit.mjs'
@@ -53,15 +54,32 @@ export async function protectLocalState(filename, config, { service = false, pro
   }
 }
 
-export function serviceConfig(config, { data, root, ownerSid }) {
+const isFolder = (target) => {
+  try { return statSync(target).isDirectory() } catch { return false }
+}
+
+// Only folders that ordinary users cannot write to, because the service runs this program as LocalSystem.
+function adminOnlyFfmpeg(programFiles = process.env.ProgramFiles) {
+  if (!programFiles) return false
+  return [path.join(programFiles, 'ShareX', 'ffmpeg.exe'), path.join(programFiles, 'ffmpeg', 'bin', 'ffmpeg.exe')]
+    .find((candidate) => existsSync(candidate)) ?? false
+}
+
+export function serviceConfig(config, { data, root, ownerSid, programFiles }) {
   if (!validOwnerSid(ownerSid) || (config.ownerSid !== undefined && config.ownerSid !== ownerSid)) {
     throw new Error('Service configuration owner does not match the installed owner.')
   }
   return {
     ...config, ownerSid,
     runtime: path.join(data, 'runtime'),
-    // Never use LocalSystem's file permissions for remote shares or execute a path from JSON.
-    roots: [], disks: false, excluded: [root, data], ffmpeg: false, driveCredentials: false,
+    // A trusted phone already controls the whole desktop as LocalSystem, so it may also use the
+    // owner's folders and drives (server.mjs refuses files to untrusted phones in service mode).
+    // The program's own folders, keys and pairing state stay hidden. A missing folder is skipped
+    // so it can never stop the server. No program path is taken from the JSON.
+    roots: (Array.isArray(config.roots) ? config.roots : []).filter((item) => path.isAbsolute(item?.path ?? '') && isFolder(item.path)),
+    disks: config.disks === true,
+    excluded: [root, data, path.dirname(root), path.dirname(data)],
+    ffmpeg: adminOnlyFfmpeg(programFiles), driveCredentials: false,
     admin: true, adminPipeId: undefined,
     adminChannelFile: path.join(data, 'channel', 'admin-channel.json'),
     desktop: {

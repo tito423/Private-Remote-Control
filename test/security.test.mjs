@@ -174,7 +174,7 @@ async function startStrictServer(t, extra = {}) {
   const server = await serve(config, { configPath,
     tailnetCommand: extra.tailnetCommand, useWindowsDesktop: false,
     uacSnapshot: extra.uacSnapshot, uacAnswer: extra.uacAnswer,
-    production: extra.production === true,
+    production: extra.production === true, serviceAdmin: extra.serviceAdmin,
   })
   t.after(() => new Promise((resolve) => server.close(resolve)))
   return { env, port, server, authState, configPath, pipePath: server.admin.pipePath, adminSecret: server.admin.secret }
@@ -538,6 +538,37 @@ test('the laptop owns its name: signed trusted phones rename it, every phone rea
   await admin('POST', '/admin/devices/' + owner.deviceId + '/trust', { trusted: false })
   assert.equal((await rename(owner, 'Not any more')).status, 403)
   assert.equal(await saved(), 'Desk "1" <b>')
+})
+
+test('service mode: a trusted phone uses folders and files, an untrusted phone sees none', async (t) => {
+  const serviceAdmin = { frontend: randomUUID(), backend: randomUUID() }
+  const { port, pipePath, adminSecret, env } = await startStrictServer(t, { serviceAdmin })
+  await fs.writeFile(path.join(env.shared, 'note.txt'), 'hello')
+  const admin = (method, route, body) => adminRequest(pipePath, adminSecret, method, route, body)
+  async function pair(trusted, deviceName) {
+    const device = generateDevice()
+    const { data: { code } } = await admin('POST', '/admin/pair/create', { trustOnPair: trusted })
+    const paired = await loopbackTailscaleRequest({
+      port, method: 'POST', reqPath: '/api/auth/pair',
+      body: { code, publicKey: device.publicKeyPem, platform: 'android', deviceName },
+    })
+    const { deviceId } = paired.data
+    return async (reqPath) => {
+      const { data: { nonce } } = await loopbackTailscaleRequest({ port, method: 'POST', reqPath: '/api/auth/challenge' })
+      return signAndSend({ port, deviceId, device, reqPath, method: 'GET', body: null, nonce })
+    }
+  }
+  const owner = await pair(true, 'Owner phone')
+  const guest = await pair(false, 'Guest phone')
+  assert.ok((await owner('/api/info')).data.roots.some((root) => root.id === 'files'))
+  const listing = await owner('/api/list?root=files&path=')
+  assert.equal(listing.status, 200)
+  assert.ok(JSON.stringify(listing.data).includes('note.txt'))
+  assert.equal((await owner('/api/file?root=files&path=note.txt')).status, 200)
+  assert.deepEqual((await guest('/api/info')).data.roots, [])
+  assert.equal((await guest('/api/list?root=files&path=')).status, 403)
+  assert.equal((await guest('/api/file?root=files&path=note.txt')).status, 403)
+  assert.equal((await guest('/api/trash')).status, 403)
 })
 
 test('admin validates and persists the integer device limit', async (t) => {

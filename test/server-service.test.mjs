@@ -62,18 +62,30 @@ test('service requires the explicit config and preserves both scheduled modes', 
   assert.equal(await fs.readFile(path.join(handoff, 'boot'), 'utf8'), generation)
 })
 
-test('service does not accept executable, raw disk, or auth state paths from the config', () => {
-  const config = serviceConfig({
-    roots: [{ path: 'shared' }], disks: true, driveCredentials: 'secret', ffmpeg: 'other.exe', admin: false,
-    runtime: 'runtime-from-user', desktop: { binary: 'other.exe', args: ['run'], state: 'state-from-user' },
-  }, { data: 'service-data', root: 'service-code', ownerSid })
-  assert.deepEqual(config.roots, [])
-  assert.equal(config.disks, false)
+test('service shares existing owner folders and drives, never its own state or a program path from the config', async (t) => {
+  const base = path.resolve('runtime', 'service-roots-' + randomUUID())
+  const shared = path.join(base, 'Downloads')
+  const tools = path.join(base, 'Program Files')
+  await fs.mkdir(shared, { recursive: true })
+  t.after(() => fs.rm(base, { recursive: true, force: true }))
+  const roots = [{ id: 'downloads', path: shared }, { id: 'gone', path: path.join(base, 'missing') }, { id: 'rel', path: 'shared' }]
+  const settings = { roots, disks: true, driveCredentials: 'secret', ffmpeg: 'other.exe', admin: false,
+    runtime: 'runtime-from-user', desktop: { binary: 'other.exe', args: ['run'], state: 'state-from-user' } }
+  const data = path.join(base, 'ProgramData', 'PRC', 'ServerHost')
+  const code = path.join(tools, 'PRC', 'ServerHost')
+  const config = serviceConfig(settings, { data, root: code, ownerSid, programFiles: tools })
+  assert.deepEqual(config.roots, [roots[0]])
+  assert.equal(config.disks, true)
   assert.equal(config.ffmpeg, false)
+  assert.ok(config.excluded.includes(path.dirname(data)) && config.excluded.includes(path.dirname(code)))
+  await fs.mkdir(path.join(tools, 'ShareX'), { recursive: true })
+  await fs.writeFile(path.join(tools, 'ShareX', 'ffmpeg.exe'), '')
+  assert.equal(serviceConfig(settings, { data, root: code, ownerSid, programFiles: tools }).ffmpeg,
+    path.join(tools, 'ShareX', 'ffmpeg.exe'))
   assert.equal(config.driveCredentials, false)
   assert.equal(config.admin, true)
-  assert.equal(config.desktop.binary, path.join('service-code', 'app', 'PrivateRemoteControlDesktop.exe'))
-  assert.equal(config.desktop.state, path.join('service-data', 'runtime', 'desktop', 'auth'))
+  assert.equal(config.desktop.binary, path.join(code, 'app', 'PrivateRemoteControlDesktop.exe'))
+  assert.equal(config.desktop.state, path.join(data, 'runtime', 'desktop', 'auth'))
   assert.equal(config.desktop.args, undefined)
   assert.throws(() => serviceConfig({ ownerSid: 'S-1-5-32-545' }, { ownerSid }), /does not match/)
 })

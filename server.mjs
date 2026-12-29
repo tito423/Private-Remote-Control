@@ -222,6 +222,11 @@ export async function serve(config, {
   const login = config.tailscale?.login?.toLowerCase()
   if (config.tailscale && (!/^[a-z0-9.-]+\.ts\.net$/.test(hostname ?? '') || !login)) throw new Error('Invalid Tailscale configuration')
 
+  // As LocalSystem the file routes reach every folder, so only a trusted phone may use them.
+  function requireServiceFileAccess(trusted) {
+    if (serviceAdmin && !trusted) throw failure(403, 'الملفات متاحة للأجهزة الموثوقة فقط. / Files are open to trusted devices only.')
+  }
+
   const app = http.createServer(async (request, response) => {
     if (request.method === 'GET' && request.url?.split('?', 1)[0] === '/api/desktop/stream') {
       const attempt = randomUUID()
@@ -315,6 +320,7 @@ export async function serve(config, {
       // /api/file: enforce device-key challenge-response by default; allow legacy Android 1.1.5 only when flag is enabled
       if (get && url.pathname === '/api/file') {
         const authCtx = await auth.authenticateRequest(request, url, { allowLegacy })
+        requireServiceFileAccess(authCtx.device?.trusted === true)
         await streamFile(request, response, files, root, relative, url.searchParams.has('download'), {
           nextNonce: authCtx.nextNonce ?? '',
           audit,
@@ -346,6 +352,9 @@ export async function serve(config, {
           (url.pathname === '/api/desktop/ping' && url.searchParams.has('lease')),
       })
       const trusted = authCtx.device?.trusted === true
+      const ownRoute = isDesktopRoute || isTailnetRoute || isPhoneRoute ||
+        ['/api/info', '/api/laptop-name', '/api/auth/session'].includes(url.pathname)
+      if (!ownRoute) requireServiceFileAccess(trusted)
       const extraHeaders = authCtx.nextNonce ? { 'X-Auth-Next-Nonce': authCtx.nextNonce } : {}
       const replyNonceHeaders = () => ({ 'X-Auth-Next-Nonce': auth.issueNextNonce() })
 
@@ -437,7 +446,7 @@ export async function serve(config, {
         return json(response, {
           device: config.laptopName ?? config.device ?? 'اللابتوب',
           laptopName: config.laptopName ?? null,
-          roots: await files.roots({ trusted }),
+          roots: serviceAdmin && !trusted ? [] : await files.roots({ trusted }),
           chunkSize,
           textLimit,
           demo: config.demo === true,
