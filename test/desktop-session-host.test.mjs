@@ -11,6 +11,7 @@ import { test } from 'node:test'
 import { makeDesktop } from '../desktop/desktop.mjs'
 import { makeUacAlerts } from '../desktop/uac-alerts.mjs'
 import { startScheduledServer } from '../desktop/boot-server.mjs'
+import { logConsoleToFile, whileHeld } from '../audit.mjs'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const secret = 'b5'.repeat(32)
@@ -35,13 +36,18 @@ test('Secure desktop selection uses the Windows lock state and input desktop tog
   execFileSync(binary, { stdio: 'inherit' })
 })
 
+async function until(ready) {
+  for (let attempt = 0; attempt < 200 && !ready(); attempt++) await delay(20)
+  assert.ok(ready(), 'the expected state was not reached in time')
+}
+
 function int32(value) {
   const buffer = Buffer.alloc(4)
   buffer.writeInt32BE(value)
   return buffer
 }
 
-async function setup(t, { trusted = true, secretOnDisk = secret, service = true, onHeader, ordinary = '', onSecureViewer, onSecureInput } = {}) {
+async function setup(t, { retryMs = 0, trusted = true, secretOnDisk = secret, service = true, onHeader, ordinary = '', onSecureViewer, onSecureInput } = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'ps-session-'))
   t.after(() => fs.rm(directory, { recursive: true, force: true }))
   const secretPath = path.join(directory, 'secret')
@@ -101,20 +107,25 @@ async function setup(t, { trusted = true, secretOnDisk = secret, service = true,
     audit,
     auth: { getDeviceById: async () => device },
     testMode: true,
-    sessionHost: { secretPath, pipePath },
+    sessionHost: { secretPath, pipePath, retryMs },
     onSecureViewer,
     onSecureInput,
   })
   const chunks = []
-  const response = new Writable({
-    write(chunk, _encoding, callback) {
-      chunks.push(chunk)
-      callback()
-    },
-  })
-  response.writeHead = (code) => { assert.equal(code, 200) }
+  const makeResponse = (received = []) => {
+    const next = new Writable({
+      write(chunk, _encoding, callback) {
+        received.push(chunk)
+        callback()
+      },
+    })
+    next.writeHead = (code) => { assert.equal(code, 200) }
+    next.flushHeaders = () => {}
+    return next
+  }
+  const response = makeResponse(chunks)
   return {
-    desktop, device, response, logs,
+    desktop, device, response, logs, makeResponse,
     get connections() { return connections },
     get header() { return header },
     get output() { return Buffer.concat(chunks) },
@@ -202,6 +213,44 @@ test('Cold boot: an unavailable or different console produces a bilingual error 
   )
   assert.equal(result.output.length, 0)
   assert.ok(result.logs.some((entry) => entry[3]?.reason === 'console-unavailable'))
+})
+
+test('Windows sign-in: a console that is still changing is asked again until it is ready', async (t) => {
+  const image = Buffer.from([0, 0, 0, 1, 42])
+  const result = await setup(t, {
+    retryMs: 5000,
+    onHeader(socket, connections) {
+      if (connections < 3) return socket.end(Buffer.from([3]))
+      socket.end(Buffer.concat([Buffer.from([1]), image]))
+    },
+  })
+  await result.desktop.stream(result.response, result.device, 0, 1)
+  assert.equal(result.connections, 3)
+  assert.deepEqual(result.output, image)
+})
+
+test('A phone whose session dropped opens the screen again at once; another phone still waits', async (t) => {
+  const image = Buffer.from([0, 0, 0, 1, 42])
+  const result = await setup(t, { onHeader(socket) { socket.write(Buffer.concat([Buffer.from([1]), image])) } })
+  result.device.publicKey = 'same-phone-key'
+  const options = { protoV2: true, resumable: true }
+  const first = result.makeResponse()
+  void result.desktop.stream(first, result.device, 0, 1, false, options).catch(() => {})
+  await until(() => result.desktop.hasWork() && result.connections === 1)
+  await delay(100)
+  first.destroy()
+  await delay(50)
+  await assert.rejects(
+    result.desktop.stream(result.makeResponse(), { ...result.device, id: 'other-phone' }, 0, 1, false, options),
+    { status: 409 },
+  )
+  const received = []
+  const second = result.makeResponse(received)
+  void result.desktop.stream(second, result.device, 0, 1, false, options).catch(() => {})
+  await until(() => received.length > 0)
+  assert.equal(result.connections, 2)
+  second.destroy()
+  result.desktop.terminateByDevice(result.device.id)
 })
 
 test('Cold boot: blank packets before EOF never start a black stream', async (t) => {
@@ -421,4 +470,33 @@ test('A prompt behind the lock screen is announced at once, and answered only af
 
   await alerts.update({ generation, events, locked: true, image })
   assert.equal((await read())[0].image, null, 'locking again hides the picture')
+})
+
+test('A file another program holds for a moment is tried again; a real error is not', async () => {
+  let calls = 0
+  const held = async () => {
+    if (++calls < 3) throw Object.assign(new Error('held'), { code: 'EPERM' })
+    return 'saved'
+  }
+  assert.equal(await whileHeld(held, [1, 1, 1]), 'saved')
+  assert.equal(calls, 3)
+  await assert.rejects(whileHeld(async () => { throw Object.assign(new Error('held'), { code: 'EBUSY' }) }, [1]), { code: 'EBUSY' })
+  let missing = 0
+  await assert.rejects(whileHeld(async () => { missing++; throw Object.assign(new Error('gone'), { code: 'ENOENT' }) }, [1, 1]), { code: 'ENOENT' })
+  assert.equal(missing, 1)
+})
+
+test('The service writes its messages to a file without secrets', async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'ps-log-'))
+  t.after(() => fs.rm(directory, { recursive: true, force: true }))
+  const target = {}
+  logConsoleToFile(directory, target)
+  target.warn('Desktop stream failed: HTTP 503')
+  target.error('token ' + 'a'.repeat(43))
+  const [file] = await fs.readdir(directory)
+  const lines = (await fs.readFile(path.join(directory, file), 'utf8')).trimEnd().split(String.fromCharCode(10))
+  assert.equal(lines.length, 2)
+  assert.match(lines[0], /warn Desktop stream failed: HTTP 503$/)
+  assert.match(lines[1], /REDACTED/)
+  assert.doesNotMatch(lines[1], /a{43}/)
 })

@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises'
+import { appendFileSync, renameSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { EventEmitter } from 'node:events'
 import { execFile } from 'node:child_process'
@@ -76,6 +77,36 @@ export function createServiceAclProtector({ run = execute, wait = (ms) => new Pr
 
 let usingServiceInheritance = false
 export function useServiceInheritance() { usingServiceInheritance = true }
+
+// Antivirus and backup programs hold a file for a moment after it changes.
+const HELD_FILE = new Set(['EPERM', 'EACCES', 'EBUSY'])
+const HELD_FILE_WAITS_MS = [20, 50, 100, 200, 400]
+
+/** Runs a file operation again while another program briefly holds the file. */
+export async function whileHeld(operation, waits = HELD_FILE_WAITS_MS) {
+  for (const wait of waits) {
+    try { return await operation() }
+    catch (error) { if (!HELD_FILE.has(error.code)) throw error }
+    await new Promise((resolve) => setTimeout(resolve, wait))
+  }
+  return operation()
+}
+
+const SERVICE_LOG_MAX_BYTES = 5 * 1024 * 1024
+
+/** The Windows service has no console, so its messages go to a daily file next to the service log. */
+export function logConsoleToFile(directory, target = console) {
+  for (const level of ['log', 'warn', 'error']) {
+    target[level] = (...parts) => {
+      const now = new Date().toISOString()
+      const file = path.join(directory, 'server-node-' + now.slice(0, 10) + '.log')
+      try {
+        if ((statSync(file, { throwIfNoEntry: false })?.size ?? 0) >= SERVICE_LOG_MAX_BYTES) renameSync(file, file + '.previous')
+        appendFileSync(file, now + ' ' + level + ' ' + parts.map((part) => scrubValue('', part)).join(' ') + '\n')
+      } catch { /* A full disk or a held log must never stop remote control. */ }
+    }
+  }
+}
 
 export async function protectPath(targetPath, { strict = false } = {}) {
   if (usingServiceInheritance) return

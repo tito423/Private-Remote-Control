@@ -10,7 +10,7 @@ import { pipeline } from 'node:stream/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import { failure } from '../files.mjs'
 import { makeAuth, makePairingCode } from '../auth.mjs'
-import { protectPath } from '../audit.mjs'
+import { protectPath, whileHeld } from '../audit.mjs'
 import { captureLockTransition, connectSessionHost, desktopPackets } from './session-host.mjs'
 import { DesktopResume } from './resume.mjs'
 
@@ -24,6 +24,14 @@ const powerActions = {
 }
 
 export { makePairingCode }
+
+// While Windows signs in, signs out or switches the console, the session service
+// refuses for a few seconds. The phone waits 48 s for a new stream, but only about
+// 4 s without data in a running one.
+const CONSOLE_CHANGING = new Set(['console-unavailable', 'capture-unavailable'])
+const START_RETRY_MS = 12_000
+const HANDOFF_RETRY_MS = 3_000
+const RETRY_EVERY_MS = 300
 
 export const CLIPBOARD_TEXT_MAX_BYTES = 1024 * 1024 // 1 MB UTF-8
 export const CLIPBOARD_IMAGE_MAX_BYTES = 10 * 1024 * 1024 // 10 MB PNG
@@ -147,7 +155,7 @@ export function makeDesktop({
       await fs.mkdir(path.dirname(historyFile), { recursive: true })
       const temp = historyFile + '.' + randomUUID() + '.next'
       await fs.writeFile(temp, JSON.stringify(list, null, 2), { flag: 'wx', mode: 0o600 })
-      try { await fs.rename(temp, historyFile) }
+      try { await whileHeld(() => fs.rename(temp, historyFile)) }
       finally { await fs.unlink(temp).catch(() => {}) }
       await protectPath(historyFile)
     } catch {}
@@ -255,6 +263,16 @@ export function makeDesktop({
       `انتهت جلسة التحكم في الشاشة (${session.deviceName})`, { sessionId: session.id, deviceId: session.deviceId, reason })
     audit?.emit('session-ended', { id: session.id, deviceId: session.deviceId, reason })
     return true
+  }
+
+  // A dropped session waits a minute for its phone. When that phone opens the screen
+  // again instead of resuming, it takes its own place at once.
+  async function releaseOwnSession(deviceId) {
+    if (active?.deviceId === deviceId) terminateSession(active, 'replaced-by-same-device')
+    if (startingSession?.deviceId !== deviceId) return
+    startingSession.cancel.abort()
+    const deadline = Date.now() + 1000
+    while (startingSession && Date.now() < deadline) await delay(20)
   }
 
   function killHelper(session) {
@@ -681,7 +699,8 @@ export function makeDesktop({
     if (!Number.isInteger(monitor) || monitor < -1 || monitor > 15 || !Number.isInteger(quality) || quality < 0 || quality > 3) {
       throw failure(400, 'اختيار الشاشة أو الجودة غير صالح.')
     }
-    if (active || startingSession) throw failure(409, 'في جلسة تحكم مفتوحة بالفعل.')
+    const heldByOther = (held) => held && !(signed && held.deviceId === device.id)
+    if (heldByOther(active) || heldByOther(startingSession)) throw failure(409, 'في جلسة تحكم مفتوحة بالفعل.')
 
     let liveDevice = await auth.getDeviceById(device.id)
     if (!liveDevice) throw failure(403, 'تم إلغاء اقتران الجهاز.')
@@ -702,6 +721,7 @@ export function makeDesktop({
       effectiveTrusted = liveDevice.trusted === true
     }
 
+    if (signed) await releaseOwnSession(liveDevice.id)
     if (active || startingSession) throw failure(409, 'في جلسة تحكم مفتوحة بالفعل.')
     if (response.destroyed) return
     const useExternalStopBar = hasExternalStopBar()
@@ -736,13 +756,23 @@ export function makeDesktop({
       if (result.refusal && !signal.aborted) console.warn('Desktop session host refused: ' + result.refusal)
       return result
     }
+    async function openWhileConsoleChanges(retryMs, open, signal) {
+      const deadline = Date.now() + (sessionHost?.retryMs ?? retryMs)
+      while (true) {
+        const result = await open()
+        const passing = CONSOLE_CHANGING.has(result.refusal) || (systemService && result.refusal === 'pipe-unavailable')
+        if (!passing || signal.aborted || Date.now() >= deadline) return result
+        await delay(RETRY_EVERY_MS, undefined, { signal }).catch(() => {})
+      }
+    }
     if (canUseSessionHost) {
       const cancel = new AbortController()
       const abort = () => cancel.abort()
       startingSession = { deviceId: liveDevice.id, cancel }
       response.once('close', abort)
       try {
-        const result = await openLockScreen(monitor, quality, useExternalStopBar, cancel.signal, true)
+        const result = await openWhileConsoleChanges(START_RETRY_MS,
+          () => openLockScreen(monitor, quality, useExternalStopBar, cancel.signal, true), cancel.signal)
         helper = result.helper
         fullDesktop = Boolean(helper) && result.fullDesktop === true
         signIn = result.signIn === true
@@ -889,7 +919,8 @@ export function makeDesktop({
             switching = new AbortController()
             session.cancelLockHandoff = () => switching?.abort()
             const signal = switching.signal
-            let result = await openLockScreen(session.monitor, session.quality, session.externalStopBar, signal, signIn || systemService)
+            let result = await openWhileConsoleChanges(HANDOFF_RETRY_MS, () => openLockScreen(session.monitor, session.quality,
+              session.externalStopBar, signal, signIn || systemService), signal)
             if (signIn && result.refusal === 'pipe-unavailable' && !signal.aborted) {
               await delay(250, undefined, { signal }).catch(() => {})
               if (!signal.aborted) result = await openLockScreen(session.monitor, session.quality, session.externalStopBar, signal, true)

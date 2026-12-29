@@ -10,7 +10,7 @@ import { credentialsFile, makeDrive } from './drive.mjs'
 import { makeDesktop, watchWindowsSignInPower } from './desktop/desktop.mjs'
 import { makeUacAlerts, watchUacAlerts } from './desktop/uac-alerts.mjs'
 import { makeMedia } from './media.mjs'
-import { createServiceAclProtector, makeAudit, useServiceInheritance } from './audit.mjs'
+import { createServiceAclProtector, logConsoleToFile, makeAudit, useServiceInheritance } from './audit.mjs'
 import { makeAuth } from './auth.mjs'
 import { protectLocalState, readLocalConfig, serviceConfig } from './config.mjs'
 import { startAdminChannel } from './admin.mjs'
@@ -775,6 +775,7 @@ async function runServer(options) {
     if (!allowed.some((candidate) => candidate.toLowerCase() === filename.toLowerCase())) {
       throw new Error('Service configuration path is outside the installed roots.')
     }
+    logConsoleToFile(path.join(data, 'logs'))
     config = serviceConfig(await readLocalConfig(filename), { root, data, ownerSid })
     const protect = createServiceAclProtector()
     await protectLocalState(filename, config, { service, protect })
@@ -812,7 +813,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     await runServer(serverOptions(process.argv.slice(2)))
   } catch (error) {
     if (process.argv[2] !== '--service') throw error
-    console.error('Private Remote Control service startup failed.')
+    console.error('Private Remote Control service startup failed: ' + (error.code ?? error.name))
     process.exit(1)
   }
 }

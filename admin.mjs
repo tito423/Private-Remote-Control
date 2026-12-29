@@ -7,7 +7,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { failure } from './files.mjs'
 import { cleanLaptopName } from './config.mjs'
-import { protectPath } from './audit.mjs'
+import { protectPath, whileHeld } from './audit.mjs'
 
 const execute = promisify(execFile)
 
@@ -193,7 +193,7 @@ export async function startAdminChannel({
           await fs.writeFile(next, JSON.stringify(raw, null, 2), { flag: 'wx', mode: 0o600 })
           if (serviceAdmin) await serviceAdmin.protectConfig(next)
           else await protectPath(next, { strict: true })
-          await fs.rename(next, configPath)
+          await whileHeld(() => fs.rename(next, configPath))
         } finally {
           await fs.unlink(next).catch(() => {})
         }
@@ -473,7 +473,7 @@ export async function startAdminChannel({
   }
   const holding = channelFile + '.' + randomUUID() + '.next'
   await fs.writeFile(holding, JSON.stringify(channelMeta, null, 2), { flag: 'wx', mode: 0o600 })
-  await fs.rename(holding, channelFile)
+  await whileHeld(() => fs.rename(holding, channelFile))
   await protectPath(channelFile)
 
   return {

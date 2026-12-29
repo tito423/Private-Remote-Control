@@ -11,7 +11,7 @@ import {
   verify as cryptoVerify,
 } from 'node:crypto'
 import { failure } from './files.mjs'
-import { protectPath } from './audit.mjs'
+import { protectPath, whileHeld } from './audit.mjs'
 
 const hashHex = (content) => createHash('sha256').update(content).digest('hex')
 
@@ -39,7 +39,7 @@ export function computePairingFingerprint(serverSpkiDer, clientSpkiDer, code) {
 
 async function readJsonFile(filename, fallback) {
   try {
-    return JSON.parse(await fs.readFile(filename, 'utf8'))
+    return JSON.parse(await whileHeld(() => fs.readFile(filename, 'utf8')))
   } catch (error) {
     if (error.code === 'ENOENT') return fallback
     throw error
@@ -51,7 +51,7 @@ async function saveJsonFile(filename, data) {
   const holding = filename + '.' + randomUUID() + '.next'
   await fs.writeFile(holding, JSON.stringify(data, null, 2), { flag: 'wx', mode: 0o600 })
   try {
-    await fs.rename(holding, filename)
+    await whileHeld(() => fs.rename(holding, filename))
   } finally {
     await fs.unlink(holding).catch(() => {})
   }
