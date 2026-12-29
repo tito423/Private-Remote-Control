@@ -809,4 +809,8 @@
         <item quantity="few">تعذّرت %1$d عمليات نقل</item>
         <item quantity="other">تعذّرت %1$d عملية نقل</item>
     </plurals>
+    <string name="screen_reconnecting_console">جارٍ استعادة البث بعد تبديل شاشة ويندوز…</string>
+    <string name="session_stopped_from_computer">تم إيقاف جلسة التحكم من الحاسوب.</string>
+    <string name="session_access_revoked">تم إلغاء صلاحية هذا الجهاز للتحكم في الشاشة.</string>
+    <string name="reconnect_failed_manual">تعذّرت إعادة الاتصال تلقائيًا. اضغط «إعادة الاتصال» للمحاولة مجددًا.</string>
 </resources>

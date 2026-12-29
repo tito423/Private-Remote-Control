@@ -28,10 +28,20 @@ final class AppError extends IOException {
 
     static final class ServerResponse extends IOException {
         final int code;
+        final String reason;
+        final String category;
+        final Boolean retryable;
 
         ServerResponse(int code, String message) {
+            this(code, message, "", "", null);
+        }
+
+        ServerResponse(int code, String message, String reason, String category, Boolean retryable) {
             super(message);
             this.code = code;
+            this.reason = reason == null ? "" : reason;
+            this.category = category == null ? "" : category;
+            this.retryable = retryable;
         }
     }
 }

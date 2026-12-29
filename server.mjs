@@ -52,7 +52,7 @@ async function readJson(request, limit = 65536) {
 }
 
 function publicError(error) {
-  if (error.status) return [error.status, error.message]
+  if (error.status) return [error.status, error.message, error.details ?? null]
   const errors = {
     ENOENT: [404, 'العنصر اختفى أو اتنقل.'],
     ENOTDIR: [404, 'المجلد مش موجود.'],
@@ -488,6 +488,11 @@ export async function serve(config, {
           return json(response, { ok: true, serverTime: Date.now() }, 200, extraHeaders)
         }
         if (request.method === 'GET' && url.pathname === '/api/desktop/resume') {
+          if (app.handingOff) {
+            throw failure(503, 'ويندوز بيجهّز سطح المكتب. جرّب تاني. / Windows is preparing the desktop. Try again.', {
+              reason: 'console-changed', category: 'console-changed', retryable: true,
+            })
+          }
           await desktop.resumeStream(response, authCtx.device, url.searchParams.get('session'), request.headers['x-desktop-resume'] ?? '', authCtx.nextNonce)
           return
         }
@@ -509,7 +514,11 @@ export async function serve(config, {
           return json(response, await desktop.screens(), 200, extraHeaders)
         }
         if (request.method === 'GET' && url.pathname === '/api/desktop/stream') {
-          if (app.handingOff) throw failure(503, 'ويندوز بيجهّز سطح المكتب. جرّب تاني. / Windows is preparing the desktop. Try again.')
+          if (app.handingOff) {
+            throw failure(503, 'ويندوز بيجهّز سطح المكتب. جرّب تاني. / Windows is preparing the desktop. Try again.', {
+              reason: 'console-changed', category: 'console-changed', retryable: true,
+            })
+          }
           const uac = url.searchParams.get('uac')
           const signed = Boolean(authCtx.nextNonce)
           if (uac !== null && (!signed || url.searchParams.get('viewOnly') === '1' || !uacAlerts.mayOpen(authCtx.device, uac))) {
@@ -675,8 +684,8 @@ export async function serve(config, {
     } catch (error) {
       if (response.headersSent) response.destroy()
       else if (!response.destroyed) {
-        const [status, message] = publicError(error)
-        json(response, { error: message }, status)
+        const [status, message, details] = publicError(error)
+        json(response, details ? { error: message, ...details } : { error: message }, status)
       }
     }
   })

@@ -801,4 +801,8 @@
         <item quantity="one">%1$d transfer failed</item>
         <item quantity="other">%1$d transfers failed</item>
     </plurals>
+    <string name="screen_reconnecting_console">Reconnecting after Windows screen change…</string>
+    <string name="session_stopped_from_computer">The control session was stopped from the computer.</string>
+    <string name="session_access_revoked">This device\'s access to remote control was revoked.</string>
+    <string name="reconnect_failed_manual">Could not reconnect automatically. Tap Reconnect to try again.</string>
 </resources>

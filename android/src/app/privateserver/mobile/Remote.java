@@ -163,10 +163,21 @@ final class Remote {
         DeviceAuth.harvest(connection.getURL(), connection.getHeaderField("X-Auth-Next-Nonce"));
         if (code >= 200 && code < 300) return;
         String message = null;
+        String reason = "";
+        String category = "";
+        Boolean retryable = null;
         try (InputStream stream = connection.getErrorStream()) {
-            if (stream != null) message = new JSONObject(read(stream, 32768)).optString("error", null);
+            if (stream != null) {
+                JSONObject body = new JSONObject(read(stream, 32768));
+                message = body.optString("error", null);
+                reason = body.optString("reason", "");
+                category = body.optString("category", "");
+                if (body.has("retryable") && !body.isNull("retryable")) {
+                    retryable = body.optBoolean("retryable");
+                }
+            }
         } catch (Exception ignored) {}
-        if (message != null) throw new AppError.ServerResponse(code, message);
+        if (message != null) throw new AppError.ServerResponse(code, message, reason, category, retryable);
         throw new AppError(R.string.server_http_error, code);
     }
 

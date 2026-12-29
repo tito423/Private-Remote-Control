@@ -37,7 +37,45 @@ export const CLIPBOARD_TEXT_MAX_BYTES = 1024 * 1024 // 1 MB UTF-8
 export const CLIPBOARD_IMAGE_MAX_BYTES = 10 * 1024 * 1024 // 10 MB PNG
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
 const MAX_HISTORY_ENTRIES = 100
+// Bounded memory of recently ended sessions so /api/desktop/resume can tell the same phone
+// whether the drop was transient (auto-reconnect) or terminal (Stop / revoked).
+const MAX_ENDED_SESSIONS = 32
+const ENDED_SESSION_TTL_MS = 5 * 60_000
 const SCREEN_START_FAILED = 'تعذّر بدء بث شاشة ويندوز. / Could not start the Windows screen stream.'
+
+const STOPPED_END_REASONS = new Set([
+  'local-stopped',
+  'admin-stopped',
+  'client-stopped',
+  'replaced-by-same-device',
+  'view-only-ended',
+])
+const REVOKED_END_REASONS = new Set([
+  'revoked',
+  'untrusted',
+  'device-changed',
+])
+const CONSOLE_CHANGE_END_REASONS = new Set([
+  'console-changed',
+  'sign-in-handoff-failed',
+  'protected-desktop-disconnected',
+])
+const TRANSIENT_END_REASONS = new Set([
+  'closed',
+  'resume-expired',
+  'first-frame-timeout',
+  'helper-exited-before-first-frame',
+  'invalid-helper-output',
+])
+
+export function describeSessionEnd(reason = 'ended') {
+  if (STOPPED_END_REASONS.has(reason)) return { reason, category: 'stopped', retryable: false }
+  if (REVOKED_END_REASONS.has(reason)) return { reason, category: 'revoked', retryable: false }
+  if (CONSOLE_CHANGE_END_REASONS.has(reason)) return { reason, category: 'console-changed', retryable: true }
+  if (TRANSIENT_END_REASONS.has(reason)) return { reason, category: 'transient', retryable: true }
+  // Fail-closed: unrecognized termination reasons must not trigger silent auto-reconnect.
+  return { reason, category: 'ended', retryable: false }
+}
 
 export function watchWindowsSignInPower({ binary, args = [], windows, audit }) {
   if (!binary || typeof windows?.host !== 'string' || !isIPv4(windows.host)) return
@@ -123,8 +161,22 @@ export function makeDesktop({
   let active = null
   let startingSession = null
   const approvals = new Map() // id -> { id, deviceId, deviceName, platform, shortFingerprint, monitor, quality, createdAt, expiresAt, resolve }
+  const endedSessions = new Map() // id -> { deviceId, reason, category, retryable, endedAt }
   let historyCache = null
   let historyWrites = Promise.resolve()
+
+  function rememberSessionEnd(session, endInfo) {
+    if (!session?.id) return
+    const now = Date.now()
+    for (const [id, entry] of endedSessions) {
+      if (now - entry.endedAt > ENDED_SESSION_TTL_MS) endedSessions.delete(id)
+    }
+    endedSessions.set(session.id, { deviceId: session.deviceId, ...endInfo, endedAt: now })
+    while (endedSessions.size > MAX_ENDED_SESSIONS) {
+      const oldest = endedSessions.keys().next().value
+      endedSessions.delete(oldest)
+    }
+  }
 
   const auth = sharedAuth ?? makeAuth({
     state,
@@ -252,9 +304,14 @@ export function makeDesktop({
     if (!session) return false
     if (session.ended) return false
     session.ended = true
-    session.resume?.stop()
+    session.endReason = reason
+    const endInfo = describeSessionEnd(reason)
+    rememberSessionEnd(session, endInfo)
+    session.resume?.stop(endInfo)
     stopAudioForSession(session)
-    try { session.response?.destroy() } catch {}
+    if (!session.resume) {
+      try { session.response?.destroy() } catch {}
+    }
     try { session.process?.stdin?.end() } catch {}
     killHelper(session)
     if (active === session) active = null
@@ -788,8 +845,12 @@ export function makeDesktop({
         startingSession = null
       }
     }
-    if (sessionHostRefusal === 'console-unavailable') throw failure(503, SCREEN_START_FAILED)
-    if (systemService && !helper) throw failure(503, SCREEN_START_FAILED)
+    if (sessionHostRefusal === 'console-unavailable') {
+      throw failure(503, SCREEN_START_FAILED, describeSessionEnd('console-changed'))
+    }
+    if (systemService && !helper) {
+      throw failure(503, SCREEN_START_FAILED, describeSessionEnd('console-changed'))
+    }
     const waitForImage = Boolean(canUseSessionHost)
     const lockScreen = Boolean(helper) && !fullDesktop
     if (fullDesktop) audit?.log('security', 'info', 'التحكم شغال بصلاحية النظام (يوصل للنوافذ المرفوعة).', {
@@ -906,12 +967,21 @@ export function makeDesktop({
             recordSessionEnd(session, endReason)
             return
           }
-          if ((!helper.handoff && !helper.locked) || active !== session || !hasViewer(session)) return
+          if ((!helper.handoff && !helper.locked) || active !== session || !hasViewer(session)) {
+            if (active === session && hasViewer(session) && !helper.localStopped &&
+                (fullDesktop || lockScreenActive || signIn || systemService)) {
+              endReason = 'console-changed'
+            }
+            return
+          }
           clearTimeout(starting)
           helperStatus.close()
           if (lockScreenActive) logLockScreen('stop')
           lockScreenActive = false
-          if (signIn && session.viewOnly) return
+          if (signIn && session.viewOnly) {
+            endReason = 'view-only-ended'
+            return
+          }
           let next
           watchLock = helper.handoff && canUseSessionHost && !session.viewOnly
           let nextFullDesktop = false
@@ -946,7 +1016,10 @@ export function makeDesktop({
             }
             signIn = result.signIn === true
           }
-          if (systemService && !next) return
+          if (systemService && !next) {
+            endReason = 'console-changed'
+            return
+          }
           lockScreenActive = Boolean(next) && !nextFullDesktop
           if (lockScreenActive) logLockScreen('start')
           session.fullDesktop = nextFullDesktop
@@ -961,7 +1034,7 @@ export function makeDesktop({
       if (next.done) {
         endReason = startupTimedOut ? 'first-frame-timeout' : 'helper-exited-before-first-frame'
         console.warn('Desktop stream did not start: ' + endReason)
-        throw failure(503, SCREEN_START_FAILED)
+        throw failure(503, SCREEN_START_FAILED, describeSessionEnd(endReason))
       }
       if (resumable) {
         if (response.destroyed || active !== session) return
@@ -998,17 +1071,22 @@ export function makeDesktop({
       if (!response.headersSent && !response.destroyed && !error.status) {
         endReason = startupTimedOut ? 'first-frame-timeout' : 'invalid-helper-output'
         console.warn('Desktop stream did not start: ' + endReason)
-        throw failure(503, SCREEN_START_FAILED)
+        throw failure(503, SCREEN_START_FAILED, describeSessionEnd(endReason))
       }
       throw error
     } finally {
       clearTimeout(starting)
       clearInterval(revoked)
       helperStatus.close()
-      session.resume?.stop()
-      response.off('close', close)
       const wasEnded = session.ended
-      session.ended = true
+      const endInfo = describeSessionEnd(wasEnded ? (session.endReason ?? 'terminated') : endReason)
+      if (!wasEnded) {
+        session.ended = true
+        session.endReason = endReason
+        rememberSessionEnd(session, endInfo)
+      }
+      session.resume?.stop(wasEnded ? null : endInfo)
+      response.off('close', close)
       close()
       if (lockScreenActive) logLockScreen('stop')
       recordSessionEnd(session, wasEnded ? 'terminated' : endReason)
@@ -1038,7 +1116,24 @@ export function makeDesktop({
     const live = await requireLiveDevice(device)
     const session = active
     if (response.destroyed) return
-    if (session?.id !== id || !session.resume) throw failure(410, 'Desktop session cannot be resumed.')
+    if (session?.id !== id || !session.resume) {
+      const ended = id ? endedSessions.get(id) : null
+      if (ended && ended.deviceId === live.id && Date.now() - ended.endedAt <= ENDED_SESSION_TTL_MS) {
+        throw failure(410, 'Desktop session cannot be resumed.', {
+          reason: ended.reason, category: ended.category, retryable: ended.retryable,
+        })
+      }
+      if (!session && !ended) {
+        // Server restarted or handed off between boot and interactive modes; this live device
+        // may open a fresh stream rather than waiting for a manual tap.
+        throw failure(410, 'Desktop session cannot be resumed.', {
+          reason: 'session-expired', category: 'transient', retryable: true,
+        })
+      }
+      throw failure(410, 'Desktop session cannot be resumed.', {
+        reason: 'session-unavailable', category: 'stopped', retryable: false,
+      })
+    }
     session.resume.resume(response, streamHeaders(session, nextNonce), live, token)
     audit?.log('session', 'info', 'اتكمل اتصال جلسة التحكم.', { sessionId: id, deviceId: live.id })
     audit?.emit('session-updated', sessionSummary(session))
