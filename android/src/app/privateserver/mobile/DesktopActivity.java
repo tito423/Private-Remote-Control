@@ -112,6 +112,7 @@ public final class DesktopActivity extends LocalizedActivity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     // Unbounded pool so a stuck request never blocks the next reconnect attempt.
     private final ExecutorService network = Executors.newCachedThreadPool();
+    private final ExecutorService clipboardWork = Executors.newSingleThreadExecutor();
     private final ArrayDeque<JSONObject> events = new ArrayDeque<>();
     private final AtomicReference<Bitmap> nextFrame = new AtomicReference<>();
     private final AtomicInteger framesInWindow = new AtomicInteger();
@@ -124,7 +125,7 @@ public final class DesktopActivity extends LocalizedActivity {
     private final ExecutorService phoneInput = Executors.newSingleThreadExecutor();
     private String uacPrompt;
     private String key = "";
-    private String session = "";
+    private volatile String session = "";
     private JSONArray screens = new JSONArray();
     private JSONArray serverRoots = new JSONArray();
     private volatile int generation;
@@ -158,8 +159,8 @@ public final class DesktopActivity extends LocalizedActivity {
     private long lastStatsAt = 0;
     private int lastFps = 0;
     private int lastKbps = 0;
-    private long lastRemoteClipSeq = 0;
-    private volatile String lastClipboardHash = "";
+    private volatile long lastRemoteClipSeq = 0;
+    private final ClipboardDelivery clipboardDelivery = new ClipboardDelivery();
     private volatile boolean suppressNextLocalClip = false;
 
     private PointerMode pointerMode;
@@ -383,6 +384,7 @@ public final class DesktopActivity extends LocalizedActivity {
         unregisterNetworkWatcher();
         endStream();
         ui.removeCallbacksAndMessages(null);
+        clipboardWork.shutdownNow();
         network.shutdown();
         super.onDestroy();
     }
@@ -1083,7 +1085,11 @@ public final class DesktopActivity extends LocalizedActivity {
         if (clip == null || clip.getItemCount() == 0) return;
 
         ClipData.Item item = clip.getItemAt(0);
+        final String clipboardSession = session;
+        final RdpSession activeRdp = rdp;
         CharSequence textSeq = item.getText();
+        Uri imageUri = textSeq == null || textSeq.length() == 0 ? clipboardImageUri(item) : null;
+        if (imageUri == null && (textSeq == null || textSeq.length() == 0)) textSeq = coerceClipboardText(item);
         if (textSeq != null && textSeq.length() > 0) {
             final String text = textSeq.toString();
             final byte[] utf8 = text.getBytes(StandardCharsets.UTF_8);
@@ -1092,19 +1098,15 @@ public final class DesktopActivity extends LocalizedActivity {
                 return;
             }
             final String hash = sha256Hex("text:", utf8);
-            if (!force && hash.equals(lastClipboardHash)) return;
-            lastClipboardHash = hash;
-            final RdpSession activeRdp = rdp;
-            network.execute(() -> {
+            clipboardWork.execute(() -> {
                 try {
-                    if (activeRdp != null) {
-                        activeRdp.sendClipboardText(text);
-                    } else {
-                        String resp = remote.desktop("POST", "clipboard", key, Remote.object("kind", "text", "text", text));
-                        long seq = new JSONObject(resp).optLong("seq", 0);
-                        if (seq > 0) lastRemoteClipSeq = seq;
-                    }
-                    if (force) ui.post(() -> toast(getString(R.string.text_sent_to_computer_clipboard)));
+                    boolean sent = clipboardDelivery.sendIfChanged(clipboardSession, hash, force, () -> {
+                        if (!canSendClipboard(clipboardSession, activeRdp)) return false;
+                        if (activeRdp != null) return activeRdp.sendClipboardText(text);
+                        postClipboard(clipboardSession, Remote.object("kind", "text", "text", text));
+                        return true;
+                    });
+                    if (force && sent) ui.post(() -> toast(getString(R.string.text_sent_to_computer_clipboard)));
                 } catch (Exception err) {
                     if (force) ui.post(() -> toast(Remote.explain(this, err)));
                 }
@@ -1112,36 +1114,55 @@ public final class DesktopActivity extends LocalizedActivity {
             return;
         }
 
-        Uri uri = item.getUri();
-        if (uri != null) {
-            String mime = getContentResolver().getType(uri);
-            if (mime != null && mime.startsWith("image/")) {
-                final RdpSession activeRdp = rdp;
-                network.execute(() -> {
-                    try {
-                        byte[] png = readImageUriAsPng(uri);
-                        if (png == null || png.length == 0 || png.length > MAX_CLIPBOARD_IMAGE_BYTES) {
-                            if (force) ui.post(() -> toast(getString(R.string.clipboard_image_invalid_or_large)));
-                            return;
-                        }
-                        String hash = sha256Hex("img:", png);
-                        if (!force && hash.equals(lastClipboardHash)) return;
-                        lastClipboardHash = hash;
-                        if (activeRdp != null) {
-                            activeRdp.sendClipboardImage(png);
-                        } else {
-                            String b64 = Base64.encodeToString(png, Base64.NO_WRAP);
-                            String resp = remote.desktop("POST", "clipboard", key, Remote.object("kind", "image", "mime", "image/png", "imageBase64", b64));
-                            long seq = new JSONObject(resp).optLong("seq", 0);
-                            if (seq > 0) lastRemoteClipSeq = seq;
-                        }
-                        if (force) ui.post(() -> toast(getString(R.string.image_sent_to_computer_clipboard)));
-                    } catch (Exception err) {
-                        if (force) ui.post(() -> toast(Remote.explain(this, err)));
+        if (imageUri != null) {
+            clipboardWork.execute(() -> {
+                try {
+                    byte[] png = readImageUriAsPng(imageUri);
+                    if (png == null || png.length == 0 || png.length > MAX_CLIPBOARD_IMAGE_BYTES) {
+                        if (force) ui.post(() -> toast(getString(R.string.clipboard_image_invalid_or_large)));
+                        return;
                     }
-                });
-            }
+                    String hash = sha256Hex("img:", png);
+                    boolean sent = clipboardDelivery.sendIfChanged(clipboardSession, hash, force, () -> {
+                        if (!canSendClipboard(clipboardSession, activeRdp)) return false;
+                        if (activeRdp != null) return activeRdp.sendClipboardImage(png);
+                        String b64 = Base64.encodeToString(png, Base64.NO_WRAP);
+                        postClipboard(clipboardSession, Remote.object("kind", "image", "mime", "image/png", "imageBase64", b64));
+                        return true;
+                    });
+                    if (force && sent) ui.post(() -> toast(getString(R.string.image_sent_to_computer_clipboard)));
+                } catch (Exception err) {
+                    if (force) ui.post(() -> toast(Remote.explain(this, err)));
+                }
+            });
         }
+    }
+
+    private boolean canSendClipboard(String clipboardSession, RdpSession activeRdp) {
+        return clipboardSession.equals(session) && activeRdp == rdp && !stopped && !locked &&
+                !viewOnly && deviceTrusted && clipboardSyncEnabled;
+    }
+
+    private void postClipboard(String clipboardSession, JSONObject payload) throws Exception {
+        String reply = remote.desktop("POST", "clipboard", key, payload);
+        long seq = new JSONObject(reply).optLong("seq", 0);
+        if (seq > 0 && clipboardSession.equals(session)) lastRemoteClipSeq = seq;
+    }
+
+    private Uri clipboardImageUri(ClipData.Item item) {
+        Uri uri = item.getUri();
+        if (uri == null) return null;
+        try {
+            String mime = getContentResolver().getType(uri);
+            return mime != null && mime.startsWith("image/") ? uri : null;
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private CharSequence coerceClipboardText(ClipData.Item item) {
+        try { return item.coerceToText(this); }
+        catch (RuntimeException ignored) { return null; }
     }
 
     private byte[] readImageUriAsPng(Uri uri) throws IOException {
@@ -1162,11 +1183,15 @@ public final class DesktopActivity extends LocalizedActivity {
     private void fetchRemoteClipboard(long notifySeq, boolean force) {
         if (session.isEmpty() || stopped || !deviceTrusted || !clipboardSyncEnabled) return;
         if (!force && notifySeq > 0 && notifySeq == lastRemoteClipSeq) return;
-        final long since = force ? 0 : lastRemoteClipSeq;
-        network.execute(() -> {
+        final String clipboardSession = session;
+        clipboardWork.execute(() -> {
             try {
+                if (!clipboardSession.equals(session) || !clipboardSyncEnabled) return;
+                if (!force && notifySeq > 0 && notifySeq == lastRemoteClipSeq) return;
+                long since = force ? 0 : lastRemoteClipSeq;
                 String suffix = since > 0 ? "clipboard?since=" + since : "clipboard";
                 JSONObject data = new JSONObject(remote.desktop("GET", suffix, key, null));
+                if (!clipboardSession.equals(session) || !clipboardSyncEnabled) return;
                 long seq = data.optLong("seq", 0);
                 if (seq > 0) lastRemoteClipSeq = seq;
                 if (data.optBoolean("unchanged", false)) return;
@@ -1193,10 +1218,10 @@ public final class DesktopActivity extends LocalizedActivity {
         byte[] utf8 = text.getBytes(StandardCharsets.UTF_8);
         if (utf8.length > MAX_CLIPBOARD_TEXT_BYTES) return;
         String hash = sha256Hex("text:", utf8);
-        if (hash.equals(lastClipboardHash)) return;
-        lastClipboardHash = hash;
+        String clipboardSession = session;
+        if (!clipboardDelivery.received(clipboardSession, hash)) return;
         ui.post(() -> {
-            if (isDestroyed() || clipboardManager == null) return;
+            if (isDestroyed() || clipboardManager == null || !clipboardSession.equals(session) || !clipboardSyncEnabled) return;
             suppressNextLocalClip = true;
             clipboardManager.setPrimaryClip(ClipData.newPlainText("Private Remote Control", text));
             toast(getString(R.string.computer_clipboard_text_synced));
@@ -1206,10 +1231,10 @@ public final class DesktopActivity extends LocalizedActivity {
     private void applyRemoteClipboardImage(byte[] png) {
         if (png == null || png.length == 0 || png.length > MAX_CLIPBOARD_IMAGE_BYTES) return;
         String hash = sha256Hex("img:", png);
-        if (hash.equals(lastClipboardHash)) return;
-        lastClipboardHash = hash;
+        String clipboardSession = session;
+        if (!clipboardDelivery.received(clipboardSession, hash)) return;
         ui.post(() -> {
-            if (isDestroyed() || clipboardManager == null) return;
+            if (isDestroyed() || clipboardManager == null || !clipboardSession.equals(session) || !clipboardSyncEnabled) return;
             suppressNextLocalClip = true;
             Uri uri = SharedPreview.createClipboardImage(this, png);
             clipboardManager.setPrimaryClip(ClipData.newUri(getContentResolver(), getString(R.string.image_from_computer), uri));
@@ -1908,6 +1933,7 @@ public final class DesktopActivity extends LocalizedActivity {
                 ui.post(() -> {
                     if (id != generation) return;
                     uacPrompt = null;
+                    if (!ticket.equals(session)) lastRemoteClipSeq = 0;
                     session = ticket;
                     if (phone) {
                         status.setText(R.string.phone_view_active);
@@ -1934,7 +1960,7 @@ public final class DesktopActivity extends LocalizedActivity {
                     ui.removeCallbacks(statsAndPingWork);
                     ui.postDelayed(statsAndPingWork, lease == null ? 2000 : 0);
                     if (audioEnabled) startAudioStream(ticket);
-                    if (!resume && clipboardSyncEnabled && deviceTrusted) syncPhoneClipboardToLaptop(false);
+                    if (clipboardSyncEnabled && deviceTrusted) syncPhoneClipboardToLaptop(false);
                 });
                 try (DataInputStream data = new DataInputStream(connection.getInputStream())) {
                     byte[] frame = new byte[256 * 1024];
@@ -2431,7 +2457,10 @@ public final class DesktopActivity extends LocalizedActivity {
                 if (clipboardManager != null) {
                     ClipData clip = clipboardManager.getPrimaryClip();
                     if (clip != null && clip.getItemCount() > 0) {
-                        CharSequence value = clip.getItemAt(0).getText();
+                        ClipData.Item item = clip.getItemAt(0);
+                        CharSequence value = item.getText();
+                        if ((value == null || value.length() == 0) && clipboardImageUri(item) == null)
+                            value = coerceClipboardText(item);
                         if (value != null) type(value);
                     }
                 }

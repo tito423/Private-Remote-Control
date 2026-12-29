@@ -81,13 +81,6 @@ internal sealed class DesktopPower : IDisposable
 
     internal static int WatchWindowsSignIn(string address, string portText)
     {
-        IPAddress addressValue;
-        int port;
-        if (!IPAddress.TryParse(address, out addressValue) || !IsTailscaleIPv4(addressValue) ||
-            !Int32.TryParse(portText, out port) || port < 1 || port > 65535) return 4;
-        addressValue = UnmapIPv4(addressValue);
-
-        var network = IPGlobalProperties.GetIPGlobalProperties();
         var stopped = new ManualResetEvent(false);
         // The parent owns stdin. EOF also covers an unexpected Node exit.
         new Thread(() => {
@@ -95,7 +88,25 @@ internal sealed class DesktopPower : IDisposable
             catch (System.IO.IOException) { }
             finally { stopped.Set(); }
         }) { IsBackground = true }.Start();
+        return WatchWindowsSignIn(address, portText, stopped);
+    }
 
+    internal static bool TryParseEndpoint(string address, string portText, out IPAddress addressValue, out int port)
+    {
+        port = 0;
+        return IPAddress.TryParse(address, out addressValue) && IsTailscaleIPv4(addressValue) &&
+            Int32.TryParse(portText, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture,
+                out port) && port >= 1 && port <= 65535;
+    }
+
+    internal static int WatchWindowsSignIn(string address, string portText, WaitHandle stopped)
+    {
+        IPAddress addressValue;
+        int port;
+        if (!TryParseEndpoint(address, portText, out addressValue, out port)) return 4;
+        addressValue = UnmapIPv4(addressValue);
+
+        var network = IPGlobalProperties.GetIPGlobalProperties();
         DesktopPower power = null;
         try
         {

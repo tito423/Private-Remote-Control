@@ -15,21 +15,29 @@ internal static class PhoneMic
     private static readonly string RestoreFile = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PrivateRemoteControl", "mic-restore.txt");
 
-    internal static int Run()
+    internal static int Run(Func<byte[], int, int, int> read, Func<bool> inputAllowed = null, Action started = null)
     {
         string cableOut = AudioEndpoints.Find(1, "CABLE Output");
         int device = WaveOutDevice("CABLE Input");
         if (cableOut == null || device < 0) { Console.Error.WriteLine("virtual-cable-missing"); return 5; }
+        if (inputAllowed != null && !inputAllowed()) return 3;
 
+        if (Restore() != 0) return 6;
         string previous = AudioEndpoints.DefaultId(1);
         if (previous != null && previous != cableOut)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(RestoreFile));
             File.WriteAllText(RestoreFile, previous, Encoding.UTF8);
         }
-        AudioEndpoints.SetDefault(cableOut);
-        try { return Play(device, Console.OpenStandardInput()); }
-        finally { Restore(); }
+        int result, restored;
+        try
+        {
+            if (inputAllowed != null && !inputAllowed()) return 3;
+            AudioEndpoints.SetDefault(cableOut);
+            result = Play(device, read, inputAllowed, started);
+        }
+        finally { restored = Restore(); }
+        return result == 0 && restored != 0 ? 6 : result;
     }
 
     // Also run by the server at start, in case a previous mic session was killed.
@@ -46,7 +54,7 @@ internal static class PhoneMic
         return 0;
     }
 
-    private static int Play(int device, Stream input)
+    private static int Play(int device, Func<byte[], int, int, int> read, Func<bool> inputAllowed, Action started)
     {
         var format = new WaveFormat {
             tag = 1, channels = Channels, rate = Rate, bits = Bits,
@@ -68,19 +76,21 @@ internal static class PhoneMic
             }
             var chunk = new byte[Size];
             int slot = 0;
-            while (true)
+            if (started != null) started();
+            while (inputAllowed == null || inputAllowed())
             {
                 int filled = 0;
                 while (filled < Size)
                 {
-                    int read = input.Read(chunk, filled, Size - filled);
-                    if (read <= 0) break;
-                    filled += read;
+                    int count = read(chunk, filled, Size - filled);
+                    if (count <= 0) break;
+                    filled += count;
                 }
                 if (filled == 0) break;
                 filled -= filled % 2;
                 // Wait for this slot to be free (played).
                 while ((((WaveHeader)Marshal.PtrToStructure(headers[slot], typeof(WaveHeader))).flags & 1) == 0) Thread.Sleep(5);
+                if (inputAllowed != null && !inputAllowed()) return 3;
                 waveOutUnprepareHeader(handle, headers[slot], headerSize);
                 Marshal.Copy(chunk, 0, data[slot], filled);
                 Marshal.StructureToPtr(new WaveHeader { data = data[slot], length = filled }, headers[slot], false);
@@ -220,6 +230,6 @@ internal static class AudioEndpoints
     internal static void SetDefault(string id)
     {
         var policy = (IPolicyConfig)new PolicyConfigCom();
-        for (int role = 0; role < 3; role++) policy.SetDefaultEndpoint(id, role);
+        for (int role = 0; role < 3; role++) Marshal.ThrowExceptionForHR(policy.SetDefaultEndpoint(id, role));
     }
 }

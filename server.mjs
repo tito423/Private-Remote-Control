@@ -507,11 +507,11 @@ export async function serve(config, {
           return json(response, config.desktop.windows, 200, extraHeaders)
         }
         if (request.method === 'GET' && url.pathname === '/api/desktop/screens') {
-          if ((beforeLogon || serviceAdmin) && authCtx.nextNonce && trusted && await desktop.available()) {
+          if (beforeLogon && !serviceAdmin && authCtx.nextNonce && trusted && await desktop.available()) {
             // The background server does not share the console's monitor list.
             return json(response, [{ id: -1, width: 0, height: 0, x: 0, y: 0, primary: true }], 200, extraHeaders)
           }
-          return json(response, await desktop.screens(), 200, extraHeaders)
+          return json(response, await desktop.screens(authCtx.device, { signed: Boolean(authCtx.nextNonce) }), 200, extraHeaders)
         }
         if (request.method === 'GET' && url.pathname === '/api/desktop/stream') {
           if (app.handingOff) {
@@ -735,7 +735,9 @@ export async function serve(config, {
 
   app.once('close', tailnetLock.watch())
   if (useWindowsDesktop && process.platform === 'win32' && !config.demo) {
-    const stopWindowsSignInPower = watchWindowsSignInPower({ ...config.desktop, audit })
+    const stopMicrophoneRestore = desktop.restoreMicrophone()
+    if (stopMicrophoneRestore) app.once('close', stopMicrophoneRestore)
+    const stopWindowsSignInPower = watchWindowsSignInPower({ ...config.desktop, audit, systemService: Boolean(serviceAdmin) })
     if (stopWindowsSignInPower) app.once('close', stopWindowsSignInPower)
   }
   if (uacSnapshot || (useWindowsDesktop && process.platform === 'win32' && !config.demo && config.desktop?.binary)) {

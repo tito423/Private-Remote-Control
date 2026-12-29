@@ -11,7 +11,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { failure } from '../files.mjs'
 import { makeAuth, makePairingCode } from '../auth.mjs'
 import { protectPath, whileHeld } from '../audit.mjs'
-import { captureLockTransition, connectSessionHost, desktopPackets } from './session-host.mjs'
+import { captureLockTransition, connectSessionHost, desktopPackets, openSessionOperation, runSessionOperation } from './session-host.mjs'
 import { DesktopResume } from './resume.mjs'
 
 const execute = promisify(execFile)
@@ -36,6 +36,9 @@ const RETRY_EVERY_MS = 300
 export const CLIPBOARD_TEXT_MAX_BYTES = 1024 * 1024 // 1 MB UTF-8
 export const CLIPBOARD_IMAGE_MAX_BYTES = 10 * 1024 * 1024 // 10 MB PNG
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+const OPERATION_TIMEOUT_MS = 8000
+const MIC_FRAME_BYTES = 16384 // The same maximum as the desktop helper's PCM reader.
+const SCREENSHOT_MAX_BYTES = 24 * 1024 * 1024
 const MAX_HISTORY_ENTRIES = 100
 // Bounded memory of recently ended sessions so /api/desktop/resume can tell the same phone
 // whether the drop was transient (auto-reconnect) or terminal (Stop / revoked).
@@ -77,12 +80,38 @@ export function describeSessionEnd(reason = 'ended') {
   return { reason, category: 'ended', retryable: false }
 }
 
-export function watchWindowsSignInPower({ binary, args = [], windows, audit }) {
+export function watchWindowsSignInPower({ binary, args = [], windows, audit, systemService = false, sessionHost }) {
   if (!binary || typeof windows?.host !== 'string' || !isIPv4(windows.host)) return
   const [first, second] = windows.host.split('.').map(Number)
   if (first !== 100 || second < 64 || second > 127) return
   const port = windows.port
   if (!Number.isInteger(port) || port < 1 || port > 65535) return
+
+  if (systemService) {
+    const stop = new AbortController()
+    void (async () => {
+      let reported = false
+      while (!stop.signal.aborted) {
+        const result = await openSessionOperation('rdp-power', { args: [windows.host, String(port)] },
+          { ...sessionHost, signal: stop.signal })
+        if (result.socket) {
+          const close = () => result.socket.destroy()
+          if (stop.signal.aborted) close()
+          else stop.signal.addEventListener('abort', close, { once: true })
+          reported = false
+          await result.closed
+          stop.signal.removeEventListener('abort', close)
+        }
+        if (!stop.signal.aborted && !reported) {
+          reported = true
+          audit?.log('system', 'warn', 'تعذّر تشغيل مراقبة الطاقة لاتصال ويندوز.')
+        }
+        // The server and SessionHost can start in either order, or restart independently.
+        await delay(2000, undefined, { signal: stop.signal, ref: false }).catch(() => {})
+      }
+    })()
+    return () => stop.abort()
+  }
 
   const helper = spawn(binary, [...args, 'rdp-power', windows.host, String(port)], {
     windowsHide: true,
@@ -295,15 +324,54 @@ export function makeDesktop({
     try { if (proc && proc.exitCode === null) proc.kill() } catch {}
   }
 
+  function currentViewer(session) {
+    return session?.resume ? session.resume.response : session?.response
+  }
+
   function hasViewer(session) {
-    const response = session?.resume ? session.resume.response : session?.response
+    const response = currentViewer(session)
     return Boolean(response && !response.destroyed && !session.ended)
+  }
+
+  async function withViewerOperation(session, options, run) {
+    const viewer = currentViewer(session)
+    if (active !== session || !session.visible || !hasViewer(session)) {
+      throw failure(409, 'جلسة التحكم غير نشطة.')
+    }
+    if (options.write && session.viewOnly) throw failure(403, 'الجلسة في وضع العرض فقط.')
+    if (options.clipboard && !session.clipboardEnabled) throw failure(403, 'مزامنة الحافظة متوقفة في الجلسة الحالية.')
+    const controller = new AbortController()
+    const abort = () => controller.abort()
+    const entry = { ...options, abort }
+    session.operations.add(entry)
+    viewer.once('close', abort)
+    try {
+      const result = await run(controller.signal)
+      if (controller.signal.aborted) throw failure(409, 'جلسة التحكم غير نشطة.')
+      return result
+    } finally {
+      viewer.off('close', abort)
+      session.operations.delete(entry)
+    }
+  }
+
+  function updateClipboardWatcher(session) {
+    if (!session.fullDesktop || !session.process.stdin.writable) return
+    session.process.stdin.write(JSON.stringify({
+      control: 'watch-clipboard',
+      enabled: session.visible && hasViewer(session) && session.clipboardEnabled,
+    }) + '\n')
+  }
+
+  function runConsoleOperation(command, options, signal) {
+    return runSessionOperation(command, options, { timeoutMs: OPERATION_TIMEOUT_MS, ...sessionHost, signal })
   }
 
   function terminateSession(session, reason = 'ended') {
     if (!session) return false
     if (session.ended) return false
     session.ended = true
+    for (const operation of session.operations) operation.abort()
     session.endReason = reason
     const endInfo = describeSessionEnd(reason)
     rememberSessionEnd(session, endInfo)
@@ -338,7 +406,7 @@ export function makeDesktop({
     try {
       helper.kill()
       // An immediate kill skips the stream helper's finally block.
-      if (session.lockOnEnd) {
+      if (session.lockOnEnd && !systemService) {
         const lock = spawn(binary, [...args, 'lock'], { windowsHide: true, stdio: 'ignore' })
         lock.on('error', () => {})
       }
@@ -367,6 +435,7 @@ export function makeDesktop({
   }
 
   function dropLockScreen(session) {
+    for (const operation of session.operations) if (operation.write) operation.abort()
     session.cancelLockHandoff?.()
     onViewOnly(session.deviceId)
     if (session.process.closed) {
@@ -474,8 +543,17 @@ export function makeDesktop({
     return result.device
   }
 
-  async function screens() {
+  async function screens(device, { signed = false } = {}) {
     if (!await available()) throw failure(503, 'التحكم في الشاشة مش متفعّل على اللاب.')
+    if (systemService) {
+      const live = await requireLiveDevice(device)
+      if (!signed || live.trusted !== true) throw failure(403, 'قائمة الشاشات متاحة للأجهزة الموثوقة فقط.')
+      const result = await runConsoleOperation('screens', { maxBytes: 65536 })
+      // The existing pre-logon relay can still open all displays while no owner desktop is available.
+      if (result.code === 3) return [{ id: -1, width: 0, height: 0, x: 0, y: 0, primary: true }]
+      if (result.code !== 0) throw failure(409, 'تعذّر قراءة قائمة الشاشات الآن.')
+      return JSON.parse(result.stdout)
+    }
     try {
       const result = await execute(binary, [...args, 'screens'], { windowsHide: true, timeout: 6000, maxBuffer: 65536 })
       return JSON.parse(result.stdout)
@@ -505,21 +583,21 @@ export function makeDesktop({
     }
     if (!active.clipboardEnabled) throw failure(403, 'مزامنة الحافظة متوقفة في الجلسة الحالية.')
     if (write && active.viewOnly) throw failure(403, 'الجلسة في وضع العرض فقط.')
-    return live
+    return active
   }
 
   async function clipboardGet(device, { since = 0 } = {}) {
-    await enforceClipboardPolicy(device, { write: false })
-    const sinceNum = Number.isInteger(since) && since > 0 ? since : 0
+    const session = await enforceClipboardPolicy(device, { write: false })
+    const sinceNum = Number.isInteger(since) && since > 0 && since <= 0xFFFFFFFF ? since : 0
     const cmdArgs = [...args, 'clipboard-get']
     if (sinceNum > 0) cmdArgs.push(String(sinceNum))
     let parsed
     try {
-      const result = await execute(binary, cmdArgs, {
-        windowsHide: true,
-        timeout: 8000,
-        maxBuffer: 20 * 1024 * 1024,
-      })
+      const result = systemService ?
+        await withViewerOperation(session, { clipboard: true }, (signal) =>
+          runConsoleOperation('clipboard-get', { args: [String(sinceNum)], maxBytes: 20 * 1024 * 1024 }, signal)) :
+        await execute(binary, cmdArgs, { windowsHide: true, timeout: OPERATION_TIMEOUT_MS, maxBuffer: 20 * 1024 * 1024 })
+      if (systemService && result.code !== 0) throw new Error('Clipboard unavailable')
       parsed = JSON.parse(result.stdout)
     } catch {
       throw failure(409, 'تعذّر قراءة حافظة ويندوز الآن.')
@@ -556,7 +634,7 @@ export function makeDesktop({
   }
 
   async function clipboardSet(device, payload) {
-    await enforceClipboardPolicy(device, { write: true })
+    const session = await enforceClipboardPolicy(device, { write: true })
     const input = typeof payload === 'string' ? { kind: 'text', text: payload } : (payload && typeof payload === 'object' ? payload : null)
     if (!input) throw failure(400, 'بيانات الحافظة غير صالحة.')
 
@@ -577,7 +655,7 @@ export function makeDesktop({
       if (raw.length < PNG_SIGNATURE.length || !raw.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) {
         throw failure(400, 'صورة الحافظة لازم تكون بصيغة PNG.')
       }
-      return spawnClipboardWrite('clipboard-set-image', raw, 'image')
+      return writeClipboard(session, 'clipboard-set-image', raw, 'image')
     }
 
     const text = input.text ?? ''
@@ -586,7 +664,17 @@ export function makeDesktop({
     if (raw.length > CLIPBOARD_TEXT_MAX_BYTES) {
       throw failure(413, 'نص الحافظة أكبر من الحد المسموح (١ ميجابايت).')
     }
-    return spawnClipboardWrite('clipboard-set', raw, 'text')
+    return writeClipboard(session, 'clipboard-set', raw, 'text')
+  }
+
+  async function writeClipboard(session, command, payload, kind) {
+    if (!systemService) return spawnClipboardWrite(command, payload, kind)
+    const result = await withViewerOperation(session, { clipboard: true, write: true }, (signal) =>
+      runConsoleOperation(command, { payload, maxBytes: 4096 }, signal))
+    if (result.code === 4) throw failure(413, 'محتوى الحافظة يتجاوز الحد المسموح.')
+    if (result.refusal === 'timeout') throw failure(504, 'تعذّر تحديث الحافظة.')
+    if (result.code !== 0) throw failure(409, 'تعذّر تحديث حافظة ويندوز الآن.')
+    return JSON.parse(result.stdout)
   }
 
   function spawnClipboardWrite(subcommand, buffer, kind) {
@@ -627,15 +715,25 @@ export function makeDesktop({
     if (!Number.isInteger(monitor) || monitor < -1 || monitor > 15) {
       throw failure(400, 'اختيار الشاشة غير صالح.')
     }
+    if (systemService) {
+      if (live.trusted !== true) throw failure(403, 'لقطة الشاشة متاحة للأجهزة الموثوقة فقط.')
+      const result = await withViewerOperation(active, {}, (signal) => runConsoleOperation('screenshot', {
+        args: [String(monitor)], maxBytes: SCREENSHOT_MAX_BYTES,
+      }, signal))
+      if (result.refusal === 'timeout') throw failure(504, 'انتهت مهلة التقاط الشاشة.')
+      if (result.code !== 0 || !result.stdout.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) {
+        throw failure(409, 'تعذّر التقاط لقطة الشاشة الآن.')
+      }
+      return result.stdout
+    }
     return new Promise((resolve, reject) => {
       const child = spawn(binary, [...args, 'screenshot', String(monitor)], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
       const chunks = []
       let total = 0
-      const maxPng = 24 * 1024 * 1024
       const timer = setTimeout(() => { child.kill(); reject(failure(504, 'انتهت مهلة التقاط الشاشة.')) }, 8000)
       child.stdout.on('data', (chunk) => {
         total += chunk.length
-        if (total > maxPng) { child.kill(); return }
+        if (total > SCREENSHOT_MAX_BYTES) { child.kill(); return }
         chunks.push(chunk)
       })
       child.once('error', () => { clearTimeout(timer); reject(failure(409, 'تعذّر التقاط لقطة الشاشة.')) })
@@ -654,12 +752,79 @@ export function makeDesktop({
   // Phone microphone -> laptop microphone (VB-CABLE). Trusted device, its own live control
   // session, not view-only. The body is raw PCM 16 kHz mono s16le for as long as it streams.
   let micSession = null
+  async function withConsoleMedia(command, session, response, options, run, replaced) {
+    return withViewerOperation(session, options, async (viewerSignal) => {
+      const gone = new AbortController()
+      const onClose = () => gone.abort()
+      response.once('close', onClose)
+      const signal = AbortSignal.any(replaced ? [viewerSignal, gone.signal, replaced] : [viewerSignal, gone.signal])
+      let socket
+      const abort = () => socket?.destroy()
+      try {
+        if (response.destroyed) gone.abort()
+        const operation = await openSessionOperation(command, {}, { timeoutMs: 6000, ...sessionHost, signal })
+        socket = operation.socket
+        signal.throwIfAborted()
+        signal.addEventListener('abort', abort, { once: true })
+        return await run(operation, signal)
+      } finally {
+        socket?.destroy()
+        response.off('close', onClose)
+        signal.removeEventListener('abort', abort)
+      }
+    })
+  }
+
+  async function* microphoneFrames(request) {
+    for await (const chunk of request) {
+      for (let offset = 0; offset < chunk.length; offset += MIC_FRAME_BYTES) {
+        const data = chunk.subarray(offset, offset + MIC_FRAME_BYTES)
+        const header = Buffer.alloc(4)
+        header.writeUInt32BE(data.length)
+        yield header
+        yield data
+      }
+    }
+    yield Buffer.alloc(4)
+  }
+
+  async function relayMicrophone(request, response, session, live, nextNonce) {
+    const capture = new AbortController()
+    session.microphone?.abort()
+    session.microphone = capture
+    let started = false
+    let restored = false
+    try {
+      return await withConsoleMedia('mic', session, response, { write: true }, async ({ code, socket, read }, signal) => {
+        if (code === 5) throw failure(503, 'الميكروفون الافتراضي (VB-CABLE) مش متركّب على اللاب.')
+        if (!socket) throw failure(409, 'تعذّر بدء ميكروفون الموبايل على اللاب.')
+        started = true
+        audit?.log('security', 'info', 'بدأ ميكروفون الموبايل على اللاب.', { sessionId: session.id, deviceId: live.id })
+        const completed = read(1).then(([status]) => {
+          if (status !== 0) throw failure(409, 'تعذّر تشغيل ميكروفون الموبايل على اللاب.')
+          restored = true
+        })
+        await Promise.all([completed, pipeline(microphoneFrames(request), socket, { end: false, signal })])
+        response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store',
+          ...(nextNonce ? { 'X-Auth-Next-Nonce': nextNonce } : {}) })
+        response.end('{"ok":true}')
+      }, capture.signal)
+    } finally {
+      if (session.microphone === capture) session.microphone = null
+      if (started) {
+        if (!restored) restoreMicrophone()
+        audit?.log('security', 'info', 'وقف ميكروفون الموبايل على اللاب.', { sessionId: session.id, deviceId: live.id })
+      }
+    }
+  }
+
   async function micStream(request, response, device, sessionId, { nextNonce = '' } = {}) {
     if (!await available()) throw failure(503, 'التحكم في الشاشة مش متفعّل على اللاب.')
     const live = await requireLiveDevice(device)
     if (live.trusted !== true) throw failure(403, 'ميكروفون الموبايل للأجهزة الموثوقة بس.')
     if (!hasViewer(active) || active.id !== sessionId || active.deviceId !== live.id) throw failure(409, 'جلسة التحكم غير نشطة.')
     if (active.viewOnly) throw failure(403, 'الجلسة في وضع العرض فقط.')
+    if (systemService) return relayMicrophone(request, response, active, live, nextNonce)
     if (micSession) { try { micSession.stdin.end() } catch {} }
     const helper = spawn(binary, [...args, 'mic'], { windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'] })
     micSession = helper
@@ -701,6 +866,32 @@ export function makeDesktop({
     const live = await requireLiveDevice(device)
     if (!hasViewer(active) || active.id !== sessionId || active.deviceId !== live.id) {
       throw failure(409, 'جلسة التحكم غير نشطة.')
+    }
+    if (systemService) {
+      if (live.trusted !== true) throw failure(403, 'بث الصوت متاح للأجهزة الموثوقة فقط.')
+      const session = active
+      stopAudioForSession(session)
+      session.audio = { response }
+      try {
+        return await withConsoleMedia('audio', session, response, {}, async ({ socket, read }) => {
+          if (!socket) throw failure(409, 'تعذّر بدء بث الصوت من اللابتوب.')
+          const starting = setTimeout(() => socket.destroy(), 6000)
+          let header
+          try { header = await read(8) }
+          finally { clearTimeout(starting) }
+          response.writeHead(200, {
+            'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'X-Desktop-Audio': 'pcm16',
+            ...(nextNonce ? { 'X-Auth-Next-Nonce': nextNonce } : {}),
+          })
+          await pipeline((async function* () {
+            yield header
+            let chunk
+            while ((chunk = await read.chunk()) !== undefined) yield chunk
+          })(), response)
+        })
+      } finally {
+        if (session.audio?.response === response) session.audio = null
+      }
     }
     stopAudioForSession(active)
     const session = active
@@ -872,6 +1063,8 @@ export function makeDesktop({
       viewOnly: viewOnly === true,
       ownerViewOnly: false,
       clipboardEnabled: effectiveTrusted && clipboard !== false,
+      visible: false,
+      operations: new Set(),
       privacyActive: false,
       lockOnEnd: false,
       audio: null,
@@ -920,6 +1113,9 @@ export function makeDesktop({
       onSecureViewer(null, session.id)
     }
     const close = () => {
+      session.visible = false
+      updateClipboardWatcher(session)
+      for (const operation of session.operations) operation.abort()
       clearSecureViewer()
       if (active === session) active = null
       switching?.abort()
@@ -1025,7 +1221,8 @@ export function makeDesktop({
           session.fullDesktop = nextFullDesktop
           attachHelper(next ?? spawnHelper(session.monitor, session.quality, session.externalStopBar, watchLock), watchLock)
           if (session.fps) helper.stdin.write(JSON.stringify({ control: 'quality', quality: session.quality, fps: session.fps }) + '\n')
-          if (session.lockOnEnd) helper.stdin.write('{"control":"lock-on-end","enabled":true}\n')
+          if (session.lockOnEnd && !systemService) helper.stdin.write('{"control":"lock-on-end","enabled":true}\n')
+          updateClipboardWatcher(session)
         }
       }
       const chunks = frames()
@@ -1043,6 +1240,8 @@ export function makeDesktop({
           pause: () => {
             clearSecureViewer()
             stopAudioForSession(session)
+            updateClipboardWatcher(session)
+            for (const operation of session.operations) operation.abort()
             if (lockScreenActive || switching) {
               terminateSession(session, 'protected-desktop-disconnected')
               return
@@ -1055,6 +1254,8 @@ export function makeDesktop({
         response.off('close', close)
         session.resume.attach(response, streamHeaders(session, nextNonce))
       } else response.writeHead(200, streamHeaders(session, nextNonce))
+      session.visible = true
+      updateClipboardWatcher(session)
       console.log('Desktop session started')
       audit?.log('session', 'info', `بدأت جلسة تحكم في الشاشة (${liveDevice.deviceName})`, {
         sessionId: session.id, deviceId: liveDevice.id, monitor, quality, viewOnly: session.viewOnly, trusted: session.trusted,
@@ -1135,6 +1336,7 @@ export function makeDesktop({
       })
     }
     session.resume.resume(response, streamHeaders(session, nextNonce), live, token)
+    updateClipboardWatcher(session)
     audit?.log('session', 'info', 'اتكمل اتصال جلسة التحكم.', { sessionId: id, deviceId: live.id })
     audit?.emit('session-updated', sessionSummary(session))
   }
@@ -1192,6 +1394,8 @@ export function makeDesktop({
         throw failure(403, 'مزامنة الحافظة متاحة للأجهزة الموثوقة بس.')
       }
       active.clipboardEnabled = enabled
+      updateClipboardWatcher(active)
+      if (!enabled) for (const operation of active.operations) if (operation.clipboard) operation.abort()
       const summary = sessionSummary(active)
       audit?.emit('session-updated', summary)
       return { ok: true, clipboardEnabled: active.clipboardEnabled }
@@ -1244,6 +1448,15 @@ export function makeDesktop({
       if (live.trusted !== true) throw failure(403, 'قفل اللابتوب متاح للأجهزة الموثوقة بس.')
       if (active.viewOnly) throw failure(403, 'الجلسة في وضع العرض فقط.')
       const enabled = message.enabled === true
+      if (systemService) {
+        const session = active
+        const result = await withViewerOperation(session, { write: true }, (signal) =>
+          runConsoleOperation('lock-on-end', { args: [enabled ? '1' : '0'] }, signal))
+        if (result.code !== 0) throw failure(409, 'تعذّر ضبط قفل اللابتوب عند إنهاء الجلسة.')
+        session.lockOnEnd = enabled
+        audit?.emit('session-updated', sessionSummary(session))
+        return { ok: true, lockOnEnd: enabled }
+      }
       active.lockOnEnd = enabled
       sendHelper({ control: 'lock-on-end', enabled })
       audit?.emit('session-updated', sessionSummary(active))
@@ -1253,8 +1466,12 @@ export function makeDesktop({
     if (op === 'lockNow') {
       if (live.trusted !== true) throw failure(403, 'قفل اللابتوب متاح للأجهزة الموثوقة بس.')
       if (active.viewOnly) throw failure(403, 'الجلسة في وضع العرض فقط.')
-      sendHelper({ control: 'lock-now' })
-      audit?.log('session', 'info', `تم قفل شاشة اللابتوب عن بُعد (${live.deviceName})`, { sessionId: active.id, deviceId: live.id })
+      const session = active
+      if (systemService) {
+        const result = await withViewerOperation(session, { write: true }, (signal) => runConsoleOperation('lock', {}, signal))
+        if (result.code !== 0) throw failure(409, 'تعذّر قفل شاشة اللابتوب الآن.')
+      } else sendHelper({ control: 'lock-now' })
+      audit?.log('session', 'info', `تم قفل شاشة اللابتوب عن بُعد (${live.deviceName})`, { sessionId: session.id, deviceId: live.id })
       return { ok: true }
     }
 
@@ -1292,8 +1509,27 @@ export function makeDesktop({
 
   // A mic session that was killed mid-way leaves VB-CABLE as the default microphone: put the
   // laptop microphone back at start.
-  if (process.platform === 'win32' && binary && !testMode) {
-    try { spawn(binary, [...args, 'mic-restore'], { windowsHide: true, stdio: 'ignore' }).on('error', () => {}) } catch {}
+  const micRecovery = new AbortController()
+  let recoveringMic = false
+  function restoreMicrophone() {
+    if (!binary) return
+    if (!systemService) {
+      try { spawn(binary, [...args, 'mic-restore'], { windowsHide: true, stdio: 'ignore' }).on('error', () => {}) } catch {}
+      return
+    }
+    const { signal } = micRecovery
+    if (!recoveringMic) {
+      recoveringMic = true
+      void (async () => {
+        while (!signal.aborted) {
+          const result = await runConsoleOperation('mic-restore', {}, signal)
+          if (result.code === 0) return
+          // A service can start before the owner logs in. Retry after the console is available.
+          await delay(5000, undefined, { signal, ref: false }).catch(() => {})
+        }
+      })().finally(() => { recoveringMic = false })
+    }
+    return () => micRecovery.abort()
   }
 
   return {
@@ -1308,6 +1544,7 @@ export function makeDesktop({
     endClientStream,
     audioStream,
     micStream,
+    restoreMicrophone,
     screenshot,
     input,
     control,

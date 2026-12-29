@@ -16,7 +16,7 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using Microsoft.Win32.SafeHandles;
 
-internal sealed class SessionService : ServiceBase
+internal sealed partial class SessionService : ServiceBase
 {
     internal const string Name = "PrivateRemoteControlSessionHost";
     internal const uint NoActiveConsoleSession = UInt32.MaxValue;
@@ -152,6 +152,7 @@ internal sealed class SessionService : ServiceBase
         try
         {
             alertListener = CreateLocalPipe(Name + "-alerts", owner);
+            OpenOperationListeners();
             secret = RandomBytes(32);
             WriteSecret();
             uacMonitor = new UacMonitor(IsOwnerConsole, IsConsoleUnlocked,
@@ -159,10 +160,12 @@ internal sealed class SessionService : ServiceBase
                 message => Log(message, EventLogEntryType.Information));
             listening = Listen(listener, Serve);
             listeningForAlerts = Listen(alertListener, ServeAlerts);
+            StartOperationListeners();
         }
         catch
         {
             if (uacMonitor != null) uacMonitor.Dispose();
+            DisposeOperationListeners();
             if (alertListener != null) alertListener.Dispose();
             if (listener != null) listener.Dispose();
             throw;
@@ -199,12 +202,14 @@ internal sealed class SessionService : ServiceBase
         var waitList = new System.Collections.Generic.List<Task>(2);
         if (listening != null) waitList.Add(listening);
         if (listeningForAlerts != null) waitList.Add(listeningForAlerts);
+        waitList.AddRange(operationTasks);
         if (waitList.Count > 0)
         {
             try { Task.WaitAll(waitList.ToArray(), TimeSpan.FromSeconds(4)); }
             catch (AggregateException) { }
         }
         if (alertListener != null) alertListener.Dispose();
+        DisposeOperationListeners();
         if (listener != null) listener.Dispose();
         if (uacMonitor != null) uacMonitor.Dispose();
         try { File.Delete(SecretPath); }
@@ -344,6 +349,8 @@ internal sealed class SessionService : ServiceBase
                     relaySession = session;
                     relayPreLogon = mode == RelayMode.SignIn;
                     relayConsole = startup;
+                    relayReady = false;
+                    lockAfterRelay = false;
                 }
             }
             if (!allowed)
@@ -360,7 +367,15 @@ internal sealed class SessionService : ServiceBase
             }
             finally
             {
-                lock (relayGate) relayConsole = null;
+                bool shouldLock;
+                lock (relayGate)
+                {
+                    shouldLock = lockAfterRelay;
+                    relayReady = lockAfterRelay = false;
+                    relayConsole = null;
+                }
+                startup.Cancel();
+                if (shouldLock) LockAfterRelay(session).GetAwaiter().GetResult();
             }
         }
     }
@@ -399,6 +414,7 @@ internal sealed class SessionService : ServiceBase
                 }
             }
 
+            lock (relayGate) relayReady = !signIn && request.FullDesktop;
             await client.WriteAsync(new byte[] { signIn ? (byte)4 : ready[0] }, 0, 1, startup.Token).ConfigureAwait(false);
             startup.CancelAfter(Timeout.Infinite);
             Log(signIn ? "Pre-logon desktop session started." : "Secure desktop session started.", EventLogEntryType.Information);
@@ -611,7 +627,7 @@ internal sealed class SessionService : ServiceBase
         return null;
     }
 
-    private static async Task<bool> ReadExactly(Stream stream, byte[] bytes, CancellationToken cancel)
+    internal static async Task<bool> ReadExactly(Stream stream, byte[] bytes, CancellationToken cancel)
     {
         if (stream == null || bytes == null) return false;
         for (int offset = 0; offset < bytes.Length; )
@@ -948,7 +964,7 @@ internal sealed class SessionService : ServiceBase
     }
 
     private static SafeFileHandle StartHelper(string mode, string pipeName, string answer, uint session, out uint pid,
-        bool signIn = false)
+        bool signIn = false, SecurityIdentifier consoleOwner = null)
     {
         if (!IsValidConsoleSession(session))
             throw new InvalidOperationException("Cannot start helper for invalid console session " + FormatSessionId(session) + ".");
@@ -964,7 +980,16 @@ internal sealed class SessionService : ServiceBase
             // Prefer winlogon.exe's own token in the target session (as AnyDesk/RustDesk do):
             // SendInput to the Winlogon desktop (PIN / password / UAC) is refused with
             // ERROR_ACCESS_DENIED for a plain duplicated service token. Fallback: our token.
-            SafeFileHandle self = WinlogonToken(session);
+            SafeFileHandle self = null;
+            if (consoleOwner != null)
+            {
+                if (!WTSQueryUserToken(session, out self) || !IsValidHandle(self))
+                {
+                    if (self != null) self.Dispose();
+                    throw new Win32Exception();
+                }
+            }
+            else self = WinlogonToken(session);
             if (!IsValidHandle(self))
             {
                 if (self != null) self.Dispose();
@@ -972,12 +997,18 @@ internal sealed class SessionService : ServiceBase
             }
             using (self)
             {
+                if (consoleOwner != null)
+                {
+                    using (var identity = new WindowsIdentity(self.DangerousGetHandle()))
+                        if (!consoleOwner.Equals(identity.User) || ActiveConsoleSession != session || !IsConsoleUnlocked(session))
+                            throw new InvalidOperationException("The owner console changed before helper launch.");
+                }
                 SafeFileHandle token;
                 Check(DuplicateTokenEx(self, TokenAllAccess, IntPtr.Zero, SecurityImpersonation, TokenPrimary, out token) &&
                     IsValidHandle(token));
                 using (token)
                 {
-                    Check(SetTokenInformation(token, TokenSessionId, ref session, sizeof(uint)));
+                    if (consoleOwner == null) Check(SetTokenInformation(token, TokenSessionId, ref session, sizeof(uint)));
                     var command = new StringBuilder("\"" + exe + "\" " + mode + " " + pipeName);
                     if (answer != null) command.Append(' ').Append(answer);
                     var startup = new StartupInfo {
@@ -985,8 +1016,17 @@ internal sealed class SessionService : ServiceBase
                     };
                     ProcessInformation info;
                     // Terminal Services forbids handle inheritance across sessions.
-                    Check(CreateProcessAsUser(token, exe, command, IntPtr.Zero, IntPtr.Zero, false,
-                        CreateNoWindow | CreateSuspended, IntPtr.Zero, InstallDirectory, ref startup, out info));
+                    IntPtr environment = IntPtr.Zero;
+                    const uint CreateUnicodeEnvironment = 0x400;
+                    try
+                    {
+                        if (consoleOwner != null) Check(CreateEnvironmentBlock(out environment, token, false));
+                        uint flags = CreateNoWindow | CreateSuspended;
+                        if (environment != IntPtr.Zero) flags |= CreateUnicodeEnvironment;
+                        Check(CreateProcessAsUser(token, exe, command, IntPtr.Zero, IntPtr.Zero, false,
+                            flags, environment, InstallDirectory, ref startup, out info));
+                    }
+                    finally { if (environment != IntPtr.Zero) DestroyEnvironmentBlock(environment); }
                     if (info.Process == IntPtr.Zero || info.Thread == IntPtr.Zero)
                     {
                         if (info.Process != IntPtr.Zero)
@@ -1099,6 +1139,10 @@ internal sealed class SessionService : ServiceBase
     private static extern uint WTSGetActiveConsoleSessionId();
     [DllImport("wtsapi32.dll", SetLastError = true)]
     private static extern bool WTSQueryUserToken(uint session, out SafeFileHandle token);
+    [DllImport("userenv.dll", SetLastError = true)]
+    private static extern bool CreateEnvironmentBlock(out IntPtr environment, SafeFileHandle token, bool inherit);
+    [DllImport("userenv.dll")]
+    private static extern bool DestroyEnvironmentBlock(IntPtr environment);
     [DllImport("wtsapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern bool WTSQuerySessionInformation(IntPtr server, uint session, int infoClass, out IntPtr buffer, out uint bytes);
     [DllImport("wtsapi32.dll")]

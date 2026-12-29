@@ -8,6 +8,7 @@ import { promisify } from 'node:util'
 import { failure } from './files.mjs'
 import { cleanLaptopName } from './config.mjs'
 import { protectPath, whileHeld } from './audit.mjs'
+import { installedTailscaleBinary } from './tailnet-lock.mjs'
 
 const execute = promisify(execFile)
 
@@ -50,7 +51,8 @@ async function sha256File(filePath) {
   return hash.digest('hex')
 }
 
-async function queryTailscaleStatus() {
+async function queryTailscaleStatus(systemService) {
+  const tailscale = systemService ? installedTailscaleBinary() : 'tailscale'
   const result = {
     available: false,
     backendState: 'Unknown',
@@ -65,7 +67,7 @@ async function queryTailscaleStatus() {
     error: null,
   }
   try {
-    const { stdout } = await execute('tailscale', ['status', '--json'], { windowsHide: true, timeout: 4000, maxBuffer: 512 * 1024 })
+    const { stdout } = await execute(tailscale, ['status', '--json'], { windowsHide: true, timeout: 4000, maxBuffer: 512 * 1024 })
     const status = JSON.parse(stdout)
     result.available = true
     result.backendState = status.BackendState ?? 'Unknown'
@@ -81,12 +83,12 @@ async function queryTailscaleStatus() {
       result.loginHint = domainPart ? `${localPart.slice(0, 2)}***@${domainPart}` : '***'
     }
     try {
-      const { stdout: lockOut } = await execute('tailscale', ['lock', 'status', '--json'], { windowsHide: true, timeout: 3000, maxBuffer: 128 * 1024 })
+      const { stdout: lockOut } = await execute(tailscale, ['lock', 'status', '--json'], { windowsHide: true, timeout: 3000, maxBuffer: 128 * 1024 })
       const lock = JSON.parse(lockOut)
       result.tailnetLockEnabled = lock.Enabled === true
     } catch {}
     try {
-      const { stdout: serveOut } = await execute('tailscale', ['serve', 'status', '--json'], { windowsHide: true, timeout: 3000, maxBuffer: 128 * 1024 })
+      const { stdout: serveOut } = await execute(tailscale, ['serve', 'status', '--json'], { windowsHide: true, timeout: 3000, maxBuffer: 128 * 1024 })
       const serve = JSON.parse(serveOut)
       const webKeys = serve.Web ? Object.keys(serve.Web) : []
       result.serveConfigured = webKeys.length > 0
@@ -144,7 +146,7 @@ export async function startAdminChannel({
       }
     }
     if (tsCache.value && Date.now() - tsCache.ts < 5000) return tsCache.value
-    const value = await queryTailscaleStatus()
+    const value = await queryTailscaleStatus(Boolean(serviceAdmin))
     tsCache = { ts: Date.now(), value }
     return value
   }

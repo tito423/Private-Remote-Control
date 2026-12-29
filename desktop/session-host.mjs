@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { createConnection } from 'node:net'
 import path from 'node:path'
 import { PassThrough, Readable } from 'node:stream'
+import { setTimeout as delay } from 'node:timers/promises'
 
 const secretFile = process.env.ProgramData && path.join(process.env.ProgramData, 'PrivateRemoteControl', 'session-host.secret')
 const servicePipe = '\\\\.\\pipe\\PrivateRemoteControlSessionHost'
@@ -12,7 +13,7 @@ const alertsPipe = servicePipe + '-alerts'
 function makeReader(stream) {
   const iterator = stream[Symbol.asyncIterator]()
   let buffered = Buffer.alloc(0)
-  return async function read(length, allowEnd = false) {
+  async function read(length, allowEnd = false) {
     const pieces = []
     let remaining = length
     while (remaining > 0) {
@@ -31,6 +32,13 @@ function makeReader(stream) {
     }
     return pieces.length === 1 ? pieces[0] : Buffer.concat(pieces, length)
   }
+  read.chunk = async () => {
+    if (buffered.length === 0) return (await iterator.next()).value
+    const chunk = buffered
+    buffered = Buffer.alloc(0)
+    return chunk
+  }
+  return read
 }
 
 async function* readFrames(read, terminal) {
@@ -64,10 +72,53 @@ export function desktopPackets(stream) {
   return readFrames(makeReader(stream), () => false)
 }
 
+const operationChannel = { audio: 'audio', mic: 'mic', 'mic-restore': 'mic', 'rdp-power': 'rdp-power' }
+const empty = Buffer.alloc(0)
+
+function requestOperation(command, { args = [], payload = empty }, handle, options = {}) {
+  const channel = operationChannel[command] ?? 'operation'
+  return requestSessionHost((secret) => [secret, command, payload.length, ...args].join(' '), async (connection) => {
+    try {
+      if (payload.length) connection.socket.write(payload)
+      return await handle(connection)
+    } catch (error) {
+      connection.socket.destroy()
+      throw error
+    }
+  }, { ...options, retryBusy: true, pipePath: options.operationPipes?.[channel] ?? servicePipe + '-' + channel })
+}
+
+export function runSessionOperation(command, { maxBytes = 0, ...request } = {}, options) {
+  return requestOperation(command, request, async ({ socket, read }) => {
+    try {
+      const header = await read(5)
+      const code = header[0]
+      const length = header.readUInt32BE(1)
+      if (length > maxBytes || (code !== 0 && length !== 0)) throw new Error('Invalid desktop operation result')
+      return { code, stdout: length ? await read(length) : empty }
+    } finally {
+      socket.destroy()
+    }
+  }, options)
+}
+
+export function openSessionOperation(command, request, options) {
+  return requestOperation(command, request, async ({ socket, read, closed, cancel }) => {
+    const code = (await read(1))[0]
+    if (code !== 0) {
+      socket.destroy()
+      return { code }
+    }
+    cancel.throwIfAborted()
+    return { code, socket, closed, read }
+  }, options)
+}
+
 async function requestSessionHost(header, handle, {
   secretPath = secretFile,
   pipePath = servicePipe,
   signal,
+  retryBusy = false,
   timeoutMs = 2800,
 } = {}) {
   if (!secretPath) return { refusal: 'secret-unavailable' }
@@ -83,10 +134,21 @@ async function requestSessionHost(header, handle, {
     cancel.throwIfAborted()
 
     stage = 'pipe-unavailable'
-    socket = createConnection(pipePath)
-    socket.on('error', () => {})
+    for (;;) {
+      socket = createConnection(pipePath)
+      socket.on('error', () => {})
+      try {
+        await once(socket, 'connect', { signal: cancel })
+        break
+      } catch (error) {
+        socket.destroy()
+        if (!retryBusy || error.code !== 'EBUSY') throw error
+        // The operation listener is re-used for the next client. Retry only before
+        // authentication so a possibly completed clipboard write is never replayed.
+        await delay(40, undefined, { signal: cancel })
+      }
+    }
     const closed = new Promise((resolve) => socket.once('close', resolve))
-    await once(socket, 'connect', { signal: cancel })
     const read = makeReader(socket)
 
     stage = 'pipe-refused'

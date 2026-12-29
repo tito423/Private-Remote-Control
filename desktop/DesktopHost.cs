@@ -18,8 +18,8 @@ using System.Windows.Forms;
 
 internal static class DesktopHost
 {
-    private const int MaxClipboardTextBytes = 1024 * 1024;
-    private const int MaxClipboardImageBytes = 10 * 1024 * 1024;
+    internal const int MaxClipboardTextBytes = 1024 * 1024;
+    internal const int MaxClipboardImageBytes = 10 * 1024 * 1024;
     private static readonly byte[] PngSignature = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
 
     private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 24 * 1024 * 1024 };
@@ -38,6 +38,7 @@ internal static class DesktopHost
     private static bool protoV2;
     private static bool watchLockTransition;
     private static bool lockOnEnd;
+    private static volatile bool watchRelayClipboard;
     private static Stream stdoutStream;
     private static int indicatorStarted;
     private static PrivacyCurtain privacyCurtain;
@@ -51,31 +52,23 @@ internal static class DesktopHost
         {
             if (args.Length == 2 && args[0] == "service") return SessionService.Run(args[1]);
             if (args.Length == 2 && args[0] == "relay") return SessionService.RunRelay(args[1]);
+            if (args.Length == 2 && args[0] == "owner-operation") return SessionService.RunOwnerHelper(args[1]);
             if (args.Length == 2 && args[0] == "uac-snap") return SessionService.RunUac(args[1], null, false);
             if (args.Length == 2 && args[0] == "uac-open") return SessionService.RunUac(args[1], null, true);
             if (args.Length == 3 && args[0] == "uac-answer") return SessionService.RunUac(args[1], args[2], false);
             if (args.Length == 3 && args[0] == "rdp-power")
                 return DesktopPower.WatchWindowsSignIn(args[1], args[2]);
 
-            if (args.Length == 1 && args[0] == "mic") return PhoneMic.Run();
+            if (args.Length == 1 && args[0] == "mic")
+                using (Stream input = Console.OpenStandardInput()) return PhoneMic.Run(input.Read);
             if (args.Length == 1 && args[0] == "mic-restore") return PhoneMic.Restore();
             Console.OutputEncoding = new UTF8Encoding(false);
-            if (!Native.SetProcessDpiAwarenessContext(Native.PerMonitorV2))
-                Native.SetThreadDpiAwarenessContext(Native.PerMonitorV2);
+            SetDpiAwareness();
 
             if (args.Length == 1 && args[0] == "screens")
             {
                 if (!Environment.UserInteractive) return 3;
-                var displays = Native.GetDisplays().Select((screen, index) => new {
-                    id = index,
-                    width = screen.Bounds.Width,
-                    height = screen.Bounds.Height,
-                    x = screen.Bounds.X,
-                    y = screen.Bounds.Y,
-                    primary = screen.Primary
-                });
-                Console.WriteLine(Json.Serialize(displays));
-                return 0;
+                return ListScreens(Console.Out);
             }
             if (args.Length == 1 && args[0] == "probe")
             {
@@ -97,19 +90,27 @@ internal static class DesktopHost
             }
             if (args.Length >= 1 && args[0] == "clipboard-get")
             {
-                return HandleClipboardGet(args);
+                return HandleClipboardGet(args.Length >= 2 ? args[1] : null, Console.Out, Native.OnOrdinaryDesktop);
             }
             if (args.Length == 1 && args[0] == "clipboard-set")
             {
-                return HandleClipboardSetText();
+                using (Stream input = Console.OpenStandardInput())
+                    return HandleClipboardSetText(input, Console.Out, Native.OnOrdinaryDesktop);
             }
             if (args.Length == 1 && args[0] == "clipboard-set-image")
             {
-                return HandleClipboardSetImage();
+                using (Stream input = Console.OpenStandardInput())
+                    return HandleClipboardSetImage(input, Console.Out, Native.OnOrdinaryDesktop);
             }
             if (args.Length == 2 && args[0] == "screenshot")
             {
-                return HandleScreenshot(args[1]);
+                using (var image = new MemoryStream())
+                using (Stream output = Console.OpenStandardOutput())
+                {
+                    int code = HandleScreenshot(args[1], image, Native.OnOrdinaryDesktop);
+                    if (code == 0) image.WriteTo(output);
+                    return code;
+                }
             }
             if (args.Length == 1 && args[0] == "audio")
             {
@@ -117,7 +118,7 @@ internal static class DesktopHost
             }
             if (args.Length == 1 && args[0] == "lock")
             {
-                return Environment.UserInteractive && Native.OnOrdinaryDesktop() && Native.LockWorkStation() ? 0 : 3;
+                return Lock(Native.OnOrdinaryDesktop);
             }
             if (args.Length != 3 || args[0] != "stream" || !Environment.UserInteractive) return 3;
 
@@ -133,6 +134,123 @@ internal static class DesktopHost
         {
             Console.Error.WriteLine("Windows desktop helper failed.");
             return 5;
+        }
+    }
+
+    private static void SetDpiAwareness()
+    {
+        if (!Native.SetProcessDpiAwarenessContext(Native.PerMonitorV2))
+            Native.SetThreadDpiAwarenessContext(Native.PerMonitorV2);
+    }
+
+    private static int ListScreens(TextWriter output)
+    {
+        var displays = Native.GetDisplays().Select((screen, index) => new {
+            id = index, width = screen.Bounds.Width, height = screen.Bounds.Height,
+            x = screen.Bounds.X, y = screen.Bounds.Y, primary = screen.Primary
+        }).ToArray();
+        if (displays.Length == 0) return 3;
+        output.WriteLine(Json.Serialize(displays));
+        return 0;
+    }
+
+    private static int Lock(Func<bool> desktopAvailable)
+    {
+        return Environment.UserInteractive && desktopAvailable() && Native.LockWorkStation() ? 0 : 3;
+    }
+
+    private static bool OwnerDesktopAvailable()
+    {
+        return Environment.UserInteractive && Native.InConsoleSession() &&
+            Native.ConsoleState() == SessionService.ConsoleUnlocked && Native.OnOrdinaryDesktop();
+    }
+
+    internal static void RunOwnerOperation(SessionService.Operation request, Stream pipe)
+    {
+        if (request.Streaming)
+        {
+            RunOwnerMedia(request.Command, pipe);
+            return;
+        }
+        int code = 3;
+        using (var output = new MemoryStream())
+        {
+            try
+            {
+                if (OwnerDesktopAvailable())
+                {
+                    SetDpiAwareness();
+                    using (var text = new StreamWriter(output, new UTF8Encoding(false), 1024, true))
+                    {
+                        switch (request.Command)
+                        {
+                            case "screens": code = ListScreens(text); break;
+                            case "clipboard-get": code = HandleClipboardGet(request.Argument, text, OwnerDesktopAvailable); break;
+                            case "clipboard-set":
+                            case "clipboard-set-image":
+                                var bytes = new byte[request.InputLength];
+                                if (!SessionService.ReadExactly(pipe, bytes, CancellationToken.None).GetAwaiter().GetResult()) return;
+                                using (var input = new MemoryStream(bytes, false))
+                                    code = request.Command == "clipboard-set" ?
+                                        HandleClipboardSetText(input, text, OwnerDesktopAvailable) :
+                                        HandleClipboardSetImage(input, text, OwnerDesktopAvailable);
+                                break;
+                            case "screenshot": code = HandleScreenshot(request.Argument, output, OwnerDesktopAvailable); break;
+                            case "lock": code = Lock(OwnerDesktopAvailable); break;
+                            case "mic-restore": code = PhoneMic.Restore(); break;
+                            default: code = 4; break;
+                        }
+                    }
+                    if (output.Length > request.OutputLimit) code = 4;
+                    else if (output.Length != 0 && !OwnerDesktopAvailable()) code = 3;
+                }
+            }
+            catch (OperationCanceledException) { code = 3; }
+            catch (Exception) { code = 5; }
+            byte[] packet = SessionService.OperationResult(false, code, code == 0 ? output.ToArray() : new byte[0]);
+            pipe.Write(packet, 0, packet.Length);
+        }
+    }
+
+    private static void RunOwnerMedia(string command, Stream pipe)
+    {
+        bool ready = false;
+        Action started = () => { pipe.WriteByte(0); ready = true; };
+        int code = 3;
+        if (OwnerDesktopAvailable())
+        {
+            if (command == "audio")
+                code = WasapiLoopback.StreamAudio(pipe, OwnerDesktopAvailable, started);
+            else
+                code = PhoneMic.Run(new FramedMicrophone(pipe).Read, OwnerDesktopAvailable, started);
+        }
+        if (!ready || command == "mic") pipe.WriteByte((byte)(ready || code != 0 ? code : 5));
+    }
+
+    private sealed class FramedMicrophone
+    {
+        // The wire carries bounded PCM chunks, followed by an explicit zero-length frame.
+        private readonly Stream pipe;
+        private readonly byte[] header = new byte[4];
+        private int available;
+        private bool ended;
+
+        internal FramedMicrophone(Stream pipe) { this.pipe = pipe; }
+
+        internal int Read(byte[] buffer, int offset, int count)
+        {
+            if (ended || !OwnerDesktopAvailable()) return 0;
+            if (available == 0)
+            {
+                if (!SessionService.ReadExactly(pipe, header, CancellationToken.None).GetAwaiter().GetResult()) return 0;
+                available = System.Net.IPAddress.NetworkToHostOrder(BitConverter.ToInt32(header, 0));
+                if (available < 0 || available > SessionService.MicrophoneFrameLimit)
+                    throw new InvalidDataException("Invalid microphone frame.");
+                if (available == 0) { ended = true; return 0; }
+            }
+            int read = pipe.Read(buffer, offset, Math.Min(count, available));
+            available -= read;
+            return OwnerDesktopAvailable() ? read : 0;
         }
     }
 
@@ -162,12 +280,7 @@ internal static class DesktopHost
             using (Stream output = Console.OpenStandardOutput())
             {
                 stdoutStream = output;
-                Thread clipWatcher = null;
-                if (protoV2)
-                {
-                    clipWatcher = new Thread(WatchClipboard) { IsBackground = true };
-                    clipWatcher.Start();
-                }
+                if (protoV2) StartClipboardWatcher(() => Native.OnOrdinaryDesktop());
                 Capture(output, localCursor, waitForOrdinaryCapture);
             }
         }
@@ -212,6 +325,8 @@ internal static class DesktopHost
             relay.WriteByte(1);
             stdoutStream = relay;
             StartIndicatorOnce();
+            if (protoV2 && Native.FollowAllDesktops)
+                StartClipboardWatcher(() => watchRelayClipboard && OwnerDesktopAvailable());
             var input = new Thread(() => ReadInput(relay)) { IsBackground = true, Name = "secure-input" };
             input.Start();
             bool handBack = Capture(relay, localCursor);
@@ -254,34 +369,35 @@ internal static class DesktopHost
         return Native.TryGetMonitorBounds(display, out rect);
     }
 
-    private static int HandleClipboardGet(string[] args)
+    private static int HandleClipboardGet(string since, TextWriter output, Func<bool> desktopAvailable)
     {
-        if (!Environment.UserInteractive || !Native.OnOrdinaryDesktop()) return 3;
+        if (!Environment.UserInteractive || !desktopAvailable()) return 3;
         uint seq = Native.GetClipboardSequenceNumber();
-        uint sinceSeq = 0;
-        if (args.Length >= 2) UInt32.TryParse(args[1], out sinceSeq);
+        uint sinceSeq;
+        UInt32.TryParse(since, out sinceSeq);
         if (sinceSeq != 0 && sinceSeq == seq)
         {
-            Console.WriteLine(Json.Serialize(new { seq = seq, unchanged = true }));
+            output.WriteLine(Json.Serialize(new { seq = seq, unchanged = true }));
             return 0;
         }
 
-        if (Clipboard.ContainsText())
+        IDataObject data = RetryClipboard(Clipboard.GetDataObject, desktopAvailable);
+        if (data != null && data.GetDataPresent(DataFormats.UnicodeText))
         {
-            string value = Clipboard.GetText(TextDataFormat.UnicodeText) ?? "";
+            string value = data.GetData(DataFormats.UnicodeText) as string ?? "";
             int utf8Bytes = Encoding.UTF8.GetByteCount(value);
             if (utf8Bytes > MaxClipboardTextBytes)
             {
-                Console.WriteLine(Json.Serialize(new { seq = seq, kind = "too-large", bytes = utf8Bytes, limit = MaxClipboardTextBytes }));
+                output.WriteLine(Json.Serialize(new { seq = seq, kind = "too-large", bytes = utf8Bytes, limit = MaxClipboardTextBytes }));
                 return 0;
             }
-            Console.WriteLine(Json.Serialize(new { seq = seq, kind = "text", text = value, bytes = utf8Bytes }));
+            output.WriteLine(Json.Serialize(new { seq = seq, kind = "text", text = value, bytes = utf8Bytes }));
             return 0;
         }
 
-        if (Clipboard.ContainsImage())
+        if (data != null && data.GetDataPresent(DataFormats.Bitmap))
         {
-            using (Image img = Clipboard.GetImage())
+            using (Image img = data.GetData(DataFormats.Bitmap) as Image)
             {
                 if (img != null)
                 {
@@ -290,11 +406,11 @@ internal static class DesktopHost
                         img.Save(ms, ImageFormat.Png);
                         if (ms.Length > MaxClipboardImageBytes)
                         {
-                            Console.WriteLine(Json.Serialize(new { seq = seq, kind = "too-large", bytes = ms.Length, limit = MaxClipboardImageBytes }));
+                            output.WriteLine(Json.Serialize(new { seq = seq, kind = "too-large", bytes = ms.Length, limit = MaxClipboardImageBytes }));
                             return 0;
                         }
                         byte[] png = ms.ToArray();
-                        Console.WriteLine(Json.Serialize(new {
+                        output.WriteLine(Json.Serialize(new {
                             seq = seq,
                             kind = "image",
                             mime = "image/png",
@@ -307,23 +423,36 @@ internal static class DesktopHost
             }
         }
 
-        Console.WriteLine(Json.Serialize(new { seq = seq, kind = "empty", text = "", bytes = 0 }));
+        output.WriteLine(Json.Serialize(new { seq = seq, kind = "empty", text = "", bytes = 0 }));
         return 0;
     }
 
-    private static byte[] ReadStdinCapped(int maxBytes, out bool exceeded)
+    private static T RetryClipboard<T>(Func<T> operation, Func<bool> desktopAvailable)
     {
-        exceeded = false;
-        using (Stream stdin = Console.OpenStandardInput())
+        const int MaxAttempts = 10, PauseMs = 50;
+        const int CannotOpenClipboard = unchecked((int)0x800401D0);
+        for (int attempt = 1; ; attempt++)
+        {
+            if (!desktopAvailable()) throw new OperationCanceledException();
+            try { return operation(); }
+            catch (ExternalException error)
+            {
+                if (error.ErrorCode != CannotOpenClipboard || attempt >= MaxAttempts) throw;
+                Thread.Sleep(PauseMs);
+            }
+        }
+    }
+
+    private static byte[] ReadCapped(Stream input, int maxBytes)
+    {
         using (var ms = new MemoryStream())
         {
             byte[] buf = new byte[16384];
             int read;
-            while ((read = stdin.Read(buf, 0, buf.Length)) > 0)
+            while ((read = input.Read(buf, 0, buf.Length)) > 0)
             {
                 if (ms.Length + read > maxBytes)
                 {
-                    exceeded = true;
                     return null;
                 }
                 ms.Write(buf, 0, read);
@@ -332,26 +461,27 @@ internal static class DesktopHost
         }
     }
 
-    private static int HandleClipboardSetText()
+    private static int HandleClipboardSetText(Stream input, TextWriter output, Func<bool> desktopAvailable)
     {
-        if (!Environment.UserInteractive || !Native.OnOrdinaryDesktop()) return 3;
-        bool exceeded;
-        byte[] raw = ReadStdinCapped(MaxClipboardTextBytes, out exceeded);
-        if (exceeded || raw == null) return 4;
+        if (!Environment.UserInteractive || !desktopAvailable()) return 3;
+        byte[] raw = ReadCapped(input, MaxClipboardTextBytes);
+        if (raw == null) return 4;
         string value = new UTF8Encoding(false, true).GetString(raw);
-        if (value.Length == 0) Clipboard.Clear();
-        else Clipboard.SetText(value, TextDataFormat.UnicodeText);
+        RetryClipboard(() => {
+            if (value.Length == 0) Clipboard.Clear();
+            else Clipboard.SetDataObject(new DataObject(DataFormats.UnicodeText, value), true, 0, 0);
+            return true;
+        }, desktopAvailable);
         uint seq = Native.GetClipboardSequenceNumber();
-        Console.WriteLine(Json.Serialize(new { ok = true, seq = seq, kind = "text", bytes = raw.Length }));
+        output.WriteLine(Json.Serialize(new { ok = true, seq = seq, kind = "text", bytes = raw.Length }));
         return 0;
     }
 
-    private static int HandleClipboardSetImage()
+    private static int HandleClipboardSetImage(Stream input, TextWriter output, Func<bool> desktopAvailable)
     {
-        if (!Environment.UserInteractive || !Native.OnOrdinaryDesktop()) return 3;
-        bool exceeded;
-        byte[] raw = ReadStdinCapped(MaxClipboardImageBytes, out exceeded);
-        if (exceeded || raw == null || raw.Length < PngSignature.Length) return 4;
+        if (!Environment.UserInteractive || !desktopAvailable()) return 3;
+        byte[] raw = ReadCapped(input, MaxClipboardImageBytes);
+        if (raw == null || raw.Length < PngSignature.Length) return 4;
         for (int i = 0; i < PngSignature.Length; i++)
         {
             if (raw[i] != PngSignature[i]) return 4;
@@ -359,32 +489,31 @@ internal static class DesktopHost
         using (var ms = new MemoryStream(raw))
         using (Image img = Image.FromStream(ms))
         {
-            Clipboard.SetImage(img);
+            RetryClipboard(() => {
+                Clipboard.SetDataObject(new DataObject(DataFormats.Bitmap, img), true, 0, 0);
+                return true;
+            }, desktopAvailable);
         }
         uint seq = Native.GetClipboardSequenceNumber();
-        Console.WriteLine(Json.Serialize(new { ok = true, seq = seq, kind = "image", bytes = raw.Length }));
+        output.WriteLine(Json.Serialize(new { ok = true, seq = seq, kind = "image", bytes = raw.Length }));
         return 0;
     }
 
-    private static int HandleScreenshot(string monitorArg)
+    private static int HandleScreenshot(string monitorArg, Stream output, Func<bool> desktopAvailable)
     {
-        if (!Environment.UserInteractive || !Native.OnOrdinaryDesktop()) return 3;
+        if (!Environment.UserInteractive || !desktopAvailable()) return 3;
         int display;
         if (!Int32.TryParse(monitorArg, out display)) return 4;
         Rectangle rect;
         if (!TryResolveMonitorBounds(display, out rect)) return 4;
         using (var bmp = new Bitmap(rect.Width, rect.Height, PixelFormat.Format24bppRgb))
         using (Graphics g = Graphics.FromImage(bmp))
-        using (var ms = new MemoryStream())
         {
+            if (!desktopAvailable()) return 3;
             g.CopyFromScreen(rect.Location, Point.Empty, rect.Size, CopyPixelOperation.SourceCopy);
-            bmp.Save(ms, ImageFormat.Png);
-            byte[] png = ms.ToArray();
-            using (Stream output = Console.OpenStandardOutput())
-            {
-                output.Write(png, 0, png.Length);
-                output.Flush();
-            }
+            if (!desktopAvailable()) return 3;
+            bmp.Save(output, ImageFormat.Png);
+            output.Flush();
         }
         return 0;
     }
@@ -472,14 +601,19 @@ internal static class DesktopHost
         catch { }
     }
 
-    private static void WatchClipboard()
+    private static void StartClipboardWatcher(Func<bool> canWatch)
     {
-        uint lastSeq = Native.GetClipboardSequenceNumber();
+        new Thread(() => WatchClipboard(canWatch)) { IsBackground = true, Name = "clipboard-watch" }.Start();
+    }
+
+    private static void WatchClipboard(Func<bool> canWatch)
+    {
+        uint? lastSeq = null;
         while (!Stop.WaitOne(350))
         {
-            if (!Native.OnOrdinaryDesktop()) continue;
+            if (!canWatch()) { lastSeq = null; continue; }
             uint seq = Native.GetClipboardSequenceNumber();
-            if (seq != lastSeq)
+            if (lastSeq != seq && canWatch())
             {
                 lastSeq = seq;
                 EmitControlEvent(new { type = "clipboard-changed", seq = seq });
@@ -862,6 +996,11 @@ internal static class DesktopHost
         // The lock-screen helper takes only view controls; the full-desktop helper serves
         // the whole control session, so it takes every control a user helper takes.
         if (Native.SecureDesktopMode && !Native.FollowAllDesktops && cmd != "monitor" && cmd != "quality") return;
+        if (cmd == "watch-clipboard" && Native.FollowAllDesktops && control.ContainsKey("enabled"))
+        {
+            watchRelayClipboard = Convert.ToBoolean(control["enabled"]);
+            return;
+        }
         if (cmd == "release-input")
         {
             ReleaseMouse();
@@ -1268,7 +1407,7 @@ internal static class DesktopHost
 
         internal static int StreamToStdout()
         {
-            var stopEvent = new ManualResetEvent(false);
+            int stopped = 0;
             var stdinWatch = new Thread(delegate()
             {
                 try
@@ -1280,10 +1419,15 @@ internal static class DesktopHost
                     }
                 }
                 catch { }
-                finally { stopEvent.Set(); }
+                finally { Volatile.Write(ref stopped, 1); }
             }) { IsBackground = true };
             stdinWatch.Start();
+            using (Stream output = Console.OpenStandardOutput())
+                return StreamAudio(output, () => Volatile.Read(ref stopped) == 0, null);
+        }
 
+        internal static int StreamAudio(Stream output, Func<bool> captureAllowed, Action started)
+        {
             IMMDeviceEnumerator enumerator = null;
             IMMDevice device = null;
             IAudioClient client = null;
@@ -1332,7 +1476,8 @@ internal static class DesktopHost
                 hr = client.Start();
                 if (hr != 0) return 3;
 
-                using (Stream output = Console.OpenStandardOutput())
+                if (!captureAllowed()) return 3;
+                if (started != null) started();
                 {
                     byte[] header = {
                         (byte)(sampleRate >> 24), (byte)(sampleRate >> 16), (byte)(sampleRate >> 8), (byte)sampleRate,
@@ -1346,10 +1491,11 @@ internal static class DesktopHost
                     float[] floatBuf = new float[16384];
                     short[] shortBuf = new short[16384];
 
-                    while (!stopEvent.WaitOne(10))
+                    while (captureAllowed())
                     {
+                        Thread.Sleep(10);
                         uint packetFrames;
-                        while (capture.GetNextPacketSize(out packetFrames) == 0 && packetFrames > 0)
+                        while (captureAllowed() && capture.GetNextPacketSize(out packetFrames) == 0 && packetFrames > 0)
                         {
                             IntPtr dataPtr;
                             uint framesRead;
@@ -1401,6 +1547,7 @@ internal static class DesktopHost
                                         }
                                     }
                                 }
+                                if (!captureAllowed()) return 3;
                                 output.Write(pcmBuf, 0, outBytes);
                             }
                             finally
@@ -1415,7 +1562,7 @@ internal static class DesktopHost
             }
             catch
             {
-                return 0;
+                return 5;
             }
             finally
             {
@@ -1675,20 +1822,21 @@ internal static class DesktopHost
                 SessionService.HelperLog(message);
         }
 
-        private static void Send(Input[] events)
+        private static bool Send(Input[] events)
         {
-            if (events.Length == 0) return;
+            if (events.Length == 0) return true;
             if (!InputAllowed())
             {
                 LogInputFailure("Secure input dropped: input desktop=" + (InputDesktopName() ?? "?") + " attached=" +
                     (attachedDesktopName ?? "none") + " state=" + ConsoleState());
-                return;
+                return false;
             }
             uint sent = SendInput((uint)events.Length, events, Marshal.SizeOf(typeof(Input)));
             if (sent != events.Length)
                 LogInputFailure("SendInput sent " + sent + "/" + events.Length + " err=" + Marshal.GetLastWin32Error() +
                     " desktop=" + attachedDesktopName);
             else LogInputSuccess(attachedDesktopName, "SendInput ok " + sent + " on " + attachedDesktopName);
+            return sent == events.Length;
         }
 
         internal static void Mouse(uint flags, int delta)
@@ -1740,41 +1888,62 @@ internal static class DesktopHost
         internal static void Type(string text)
         {
             bool useVirtualKeys = SecureDesktopMode && SameDesktop(attachedDesktopName, "Winlogon");
-            Send(BuildTextInput(text, useVirtualKeys));
+            foreach (Input[] batch in BuildTextBatches(text, useVirtualKeys))
+                if (!Send(batch)) break;
+        }
+
+        internal static IEnumerable<Input[]> BuildTextBatches(string text, bool useVirtualKeys)
+        {
+            // Keep key-down/up pairs, Shift chords and surrogate pairs in the same SendInput call.
+            const int MaxEvents = 64, MaxEventsPerCharacter = 4;
+            var batch = new List<Input>(MaxEvents);
+            for (int index = 0; index < text.Length; index++)
+            {
+                if (batch.Count > MaxEvents - MaxEventsPerCharacter)
+                {
+                    yield return batch.ToArray();
+                    batch.Clear();
+                }
+                AppendTextCharacter(batch, text[index], useVirtualKeys);
+                if (Char.IsSurrogatePair(text, index)) AppendTextCharacter(batch, text[++index], useVirtualKeys);
+            }
+            if (batch.Count > 0) yield return batch.ToArray();
         }
 
         internal static Input[] BuildTextInput(string text, bool useVirtualKeys)
         {
-            var events = new List<Input>();
-            foreach (char character in text)
+            return BuildTextBatches(text, useVirtualKeys).SelectMany(batch => batch).ToArray();
+        }
+
+        private static void AppendTextCharacter(List<Input> events, char character, bool useVirtualKeys)
+        {
+            if (character == '\r' || (Char.IsControl(character) && character != '\n' && character != '\t')) return;
+            if (useVirtualKeys && (character == '\n' || character == '\t'))
             {
-                if (character == '\r') continue;
-                if (character == '\n') { events.Add(Key(13, 0, 0)); events.Add(Key(13, 0, KeyUp)); }
-                else if (character == '\t') { events.Add(Key(9, 0, 0)); events.Add(Key(9, 0, KeyUp)); }
-                else if (!Char.IsControl(character))
+                int key = character == '\n' ? 13 : 9;
+                events.Add(Key(key, 0, 0));
+                events.Add(Key(key, 0, KeyUp));
+                return;
+            }
+            // Winlogon PIN fields use real keystrokes, including Arabic digit equivalents.
+            char typed = character;
+            if (useVirtualKeys)
+            {
+                if (typed >= '\u0660' && typed <= '\u0669') typed = (char)('0' + (typed - '\u0660'));
+                else if (typed >= '\u06f0' && typed <= '\u06f9') typed = (char)('0' + (typed - '\u06f0'));
+                short scanned = VkKeyScan(typed);
+                int vk = scanned & 0xFF, shiftState = (scanned >> 8) & 0xFF;
+                if (scanned != -1 && vk != 0xFF && (shiftState & ~1) == 0)
                 {
-                    char typed = character;
-                    // Keep the phone's Unicode text on Default. Map digits only for Winlogon sign-in fields.
-                    if (useVirtualKeys)
-                    {
-                        if (typed >= '\u0660' && typed <= '\u0669') typed = (char)('0' + (typed - '\u0660'));
-                        else if (typed >= '\u06f0' && typed <= '\u06f9') typed = (char)('0' + (typed - '\u06f0'));
-                    }
-                    short scanned = useVirtualKeys ? VkKeyScan(typed) : (short)-1;
-                    int vk = scanned & 0xFF, shiftState = (scanned >> 8) & 0xFF;
-                    if (scanned != -1 && vk != 0xFF && (shiftState & ~1) == 0)
-                    {
-                        // The secure desktop (lock screen PIN / password box) only accepts
-                        // real key strokes, not KEYEVENTF_UNICODE characters.
-                        if (shiftState == 1) events.Add(Key(0x10, 0, 0));
-                        events.Add(Key(vk, 0, 0));
-                        events.Add(Key(vk, 0, KeyUp));
-                        if (shiftState == 1) events.Add(Key(0x10, 0, KeyUp));
-                    }
-                    else { events.Add(Key(0, typed, Unicode)); events.Add(Key(0, typed, Unicode | KeyUp)); }
+                    if (shiftState == 1) events.Add(Key(0x10, 0, 0));
+                    events.Add(Key(vk, 0, 0));
+                    events.Add(Key(vk, 0, KeyUp));
+                    if (shiftState == 1) events.Add(Key(0x10, 0, KeyUp));
+                    return;
                 }
             }
-            return events.ToArray();
+            events.Add(Key(0, typed, Unicode));
+            events.Add(Key(0, typed, Unicode | KeyUp));
         }
     }
 

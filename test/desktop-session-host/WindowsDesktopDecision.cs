@@ -37,6 +37,8 @@ internal static class WindowsDesktopDecision
 
     private static void Main()
     {
+        OwnerOperationDecisions();
+        TextIsBatchedWithoutSplittingPairs();
         StopBarFolds();
         Expect(SessionService.ConsoleLocked, "Default", false);
         Expect(SessionService.ConsoleLocked, "Winlogon", true);
@@ -82,6 +84,60 @@ internal static class WindowsDesktopDecision
         InputLogBudgetAndMonitorCoordinates();
         DefaultTextPreservesUnicode();
         MonitorBoundsResolutionNeverBlocksSetThreadDesktop();
+    }
+
+    private static void OwnerOperationDecisions()
+    {
+        var cases = new[] {
+            "screens 0", "clipboard-get 0 4294967295", "clipboard-set 1048576", "clipboard-set-image 10485760",
+            "screenshot 0 -1", "lock 0", "lock-on-end 0 1", "audio 0", "mic 0", "mic-restore 0",
+            "rdp-power 0 100.64.1.2 3389"
+        };
+        foreach (string sample in cases)
+        {
+            SessionService.Operation request;
+            Check(SessionService.Operation.TryParse(sample, null, out request), "operation accepted: " + sample);
+            Check(SessionService.MayRunOperation(request, true, SessionService.ConsoleUnlocked, true), "owner operation allowed");
+            if (request.Command == "rdp-power")
+            {
+                Check(SessionService.MayRunOperation(request, false, SessionService.ConsoleLocked, false),
+                    "machine power watcher can keep a pre-logon RDP connection awake");
+                continue;
+            }
+            Check(!SessionService.MayRunOperation(request, true, SessionService.ConsoleLocked, true), "locked operation denied");
+            Check(!SessionService.MayRunOperation(request, true, SessionService.ConsoleFlagsUnknown, true), "unknown desktop denied");
+            Check(!SessionService.MayRunOperation(request, false, SessionService.ConsoleUnlocked, true), "other user denied");
+            Check(SessionService.MayRunOperation(request, true, SessionService.ConsoleUnlocked, false) == !request.NeedsRelay,
+                "operations require a visible relay except monitor discovery and mic recovery");
+        }
+
+        SessionService.Operation ignored;
+        foreach (string invalid in new[] {
+            "stream 0", "clip 0", "clipboard-get 0 -1", "clipboard-get 0 4294967296", "clipboard-set -1",
+            "clipboard-set 1048577", "clipboard-set-image 10485761", "clipboard-set-image 0", "screens 0 ",
+            "screenshot 0 -2", "screenshot 1 0", "screenshot 0 16", "lock-on-end 0 true", "mic 1",
+            "rdp-power 0 127.0.0.1 3389", "rdp-power 0 100.64.1.2 65536", "rdp-power 0 100.64.1.2 0"
+        })
+            Check(!SessionService.Operation.TryParse(invalid, null, out ignored), "invalid operation rejected: " + invalid);
+        Check(!SessionService.Operation.TryParse("audio 0", "mic", out ignored), "wrong channel denied");
+        Check(!SessionService.Operation.TryParse("mic-restore 0", "operation", out ignored), "mic recovery is serialized with mic input");
+        Check(SessionService.OperationResult(false, 0, new byte[] { 1, 2 }).SequenceEqual(new byte[] { 0, 0, 0, 0, 2, 1, 2 }),
+            "one-shot result starts with a status and big-endian length");
+    }
+
+    private static void TextIsBatchedWithoutSplittingPairs()
+    {
+        string text = new String('x', 30) + "\uD83D\uDE00\r\n\t\u0645" + new String('y', 100);
+        var batches = DesktopHost.Native.BuildTextBatches(text, false).ToArray();
+        Check(batches.Length > 1 && batches.All(batch => batch.Length <= 64), "text is sent in bounded batches");
+        Check(batches.All(batch => !Char.IsHighSurrogate((char)batch[batch.Length - 1].value.keyboard.scan)),
+            "surrogate pairs stay in one batch");
+        string actual = new String(batches.SelectMany(batch => batch)
+            .Where(input => input.value.keyboard.flags == 4).Select(input => (char)input.value.keyboard.scan).ToArray());
+        Check(actual == text.Replace("\r", ""), "ordinary desktop keeps line breaks, tabs, Arabic and emoji as text");
+        var winlogon = DesktopHost.Native.BuildTextInput("\n\t", true);
+        Check(winlogon[0].value.keyboard.key == 13 && winlogon[2].value.keyboard.key == 9,
+            "Winlogon retains physical Enter and Tab");
     }
 
     private static void FormatFailureIncludesStackRedactsAndTrims()

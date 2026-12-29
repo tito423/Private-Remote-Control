@@ -10,8 +10,12 @@ const nodeKeyPattern = /^nodekey:[0-9a-f]{64}$/
 const signingKeyPattern = /^tlpub:[0-9a-f]{64}$/
 const exec = promisify(execFile)
 
+export function installedTailscaleBinary() {
+  return path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Tailscale', 'tailscale.exe')
+}
+
 async function runTailscale(args) {
-  const program = path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Tailscale', 'tailscale.exe')
+  const program = installedTailscaleBinary()
   const { stdout } = await exec(program, args, { shell: false, windowsHide: true, timeout: 8000, maxBuffer: 2 * 1024 * 1024 })
   return stdout
 }
