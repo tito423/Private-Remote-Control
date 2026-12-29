@@ -20,17 +20,16 @@ try {
     if ($Action -eq 'InstallServices') {
         # Fail on an unrelated elevated identity or a damaged package before changing either service.
         . (Join-Path $PSScriptRoot 'server-service-install-paths.ps1')
-        $files = @(Get-ServerPackageFiles $project) + (Get-ServerNodeFile $Node)
-        Assert-ServerPackageSources $files
         if (Test-Path -LiteralPath $serviceKey) {
-            $record = Read-ServerJournal
-            if ($record.Phase -ne 'Active') { throw 'Roll back the interrupted server migration before updating.' }
-            Assert-RegisteredServer $record.Config
+            $record = Read-ServerUpdateRecord
             Assert-ServerAccess $record.Config
         } else {
+            Assert-ServerCaller
             Assert-ServerAccess $ConfigSource -Legacy
             Assert-ServerAccess $LegacyState -Legacy
         }
+        $files = @(Get-ServerPackageFiles $project) + (Get-ServerNodeFile $Node)
+        Assert-ServerPackageSources $files
         # The session installer creates the shared directories with the ACLs both services expect.
         $sessionFile = $files | Where-Object PackagePath -EQ 'runtime/desktop/PrivateRemoteControlDesktop.exe'
         $serverUpdate = Join-Path $PSScriptRoot 'update-server-service.ps1'

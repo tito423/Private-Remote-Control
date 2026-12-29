@@ -1,7 +1,10 @@
 # Decisions Setup.ps1 makes before it changes anything. Kept free of side effects so they can be tested.
 $ServerServiceKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\PrivateRemoteControlServer'
+$SetupSystemSid = 'S-1-5-18'
 # The same pattern the service scripts enforce on -OwnerSid: a local or domain user, never SYSTEM or a built-in group.
 $OwnerSidPattern = '^S-1-5-21(?:-\d{1,10}){4}$'
+# RID 500 is the built-in Administrator, even when it has been renamed.
+$BuiltInAdministratorSuffix = '-500'
 
 function Get-SetupMode([switch]$Legacy, [bool]$ServiceInstalled) {
     if ($Legacy) {
@@ -12,18 +15,31 @@ function Get-SetupMode([switch]$Legacy, [bool]$ServiceInstalled) {
     return 'Install'
 }
 
-function Resolve-SetupOwnerSid([string]$Sid, [string[]]$DesktopSids) {
-    # RID 500 is the built-in Administrator, even when it has been renamed.
-    if ($Sid -notmatch $OwnerSidPattern -or $Sid.EndsWith('-500')) {
+function Get-RegisteredSetupOwnerSid {
+    $registered = Get-ItemProperty -LiteralPath $ServerServiceKey
+    # Get-ServerImage registers three quoted arguments: executable, configuration, and owner SID.
+    if ($registered.ObjectName -ne 'LocalSystem' -or $registered.ImagePath -cnotmatch '^"[^"]+" "[^"]+" "([^"]+)"$') {
+        throw 'The registered server service does not have a valid LocalSystem registration.'
+    }
+    return $Matches[1]
+}
+
+function Resolve-SetupOwnerSid([string]$Sid, [string[]]$DesktopSids, [string]$Mode) {
+    $systemUpdate = $Mode -eq 'Update' -and $Sid -eq $SetupSystemSid
+    if ($systemUpdate) { $Sid = Get-RegisteredSetupOwnerSid }
+    if ($Sid -notmatch $OwnerSidPattern -or $Sid.EndsWith($BuiltInAdministratorSuffix)) {
         throw 'Run Setup from the Windows account that owns this computer, not from SYSTEM or a service account.'
     }
-    if ($DesktopSids.Count -ne 1 -or $DesktopSids[0] -ne $Sid) {
+    if (!$systemUpdate -and ($DesktopSids.Count -ne 1 -or $DesktopSids[0] -ne $Sid)) {
         throw 'Run Setup from your signed-in Windows desktop and approve elevation with that same account.'
     }
     return $Sid
 }
 
-function Get-SetupOwnerSid {
+function Get-SetupCallerSid { [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
+
+function Get-SetupOwnerSid([string]$Mode, [string]$Sid) {
+    if ($Sid -eq $SetupSystemSid) { return (Resolve-SetupOwnerSid -Sid $Sid -Mode $Mode) }
     $session = (Get-Process -Id $PID).SessionId
     if ($session -eq 0) { throw 'Run Setup from your signed-in Windows desktop.' }
     # Restrict the lookup to this session so a concurrent console or RDP user cannot become the owner.
@@ -32,7 +48,7 @@ function Get-SetupOwnerSid {
             $result = Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid
             if ($result.ReturnValue -eq 0) { $result.Sid }
         } | Sort-Object -Unique)
-    Resolve-SetupOwnerSid ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value) $desktopSids
+    Resolve-SetupOwnerSid -Sid $Sid -DesktopSids $desktopSids -Mode $Mode
 }
 
 function Get-ServiceSetupArguments([string]$OwnerSid, [string]$Node, [string]$ConfigPath) {

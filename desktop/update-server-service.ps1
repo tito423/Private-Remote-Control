@@ -10,6 +10,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'server-service-install-paths.ps1')
 
 if (!(Test-Path -LiteralPath $serviceKey)) {
+    Assert-ServerCaller
     if (!$ConfigSource -or !$LegacyState) { throw 'A first installation needs -ConfigSource and -LegacyState.' }
     & (Join-Path $PSScriptRoot 'install-server-service.ps1') -OwnerSid $OwnerSid -Node $Node `
         -ConfigSource $ConfigSource -LegacyState $LegacyState -AppSource $AppSource
@@ -17,9 +18,7 @@ if (!(Test-Path -LiteralPath $serviceKey)) {
 }
 if (!$PSCmdlet.ShouldProcess('PrivateRemoteControlServer', 'Stop the service, replace its verified files, start it and wait for its port')) { return }
 
-$record = Read-ServerJournal
-if ($record.Phase -ne 'Active') { throw 'A migration was interrupted. Run server-service rollback before updating.' }
-Assert-RegisteredServer $record.Config
+$record = Read-ServerUpdateRecord
 Assert-ServerAccess $record.Config
 $port = [int](Get-Content -LiteralPath $record.Config -Raw -Encoding UTF8 | ConvertFrom-Json).port
 

@@ -6,6 +6,7 @@ $ErrorActionPreference = 'Stop'
 if (!$PSCmdlet.ShouldProcess('PrivateRemoteControlServer and its two legacy scheduled tasks',
         'Stop the service, restore current pairing state, and re-enable the original tasks')) { return }
 . (Join-Path $PSScriptRoot 'server-service-install-paths.ps1')
+Assert-ServerCaller
 
 if (!(Test-Path -LiteralPath $journalFile)) {
     if (Test-Path -LiteralPath $serviceKey) { throw 'Refusing to touch a service without its migration record.' }
