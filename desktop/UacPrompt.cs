@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -8,7 +9,6 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Automation;
-using System.Windows.Forms;
 
 internal static class UacPrompt
 {
@@ -91,21 +91,22 @@ internal static class UacPrompt
         var waiting = Stopwatch.StartNew();
         do
         {
-            var window = ConsentWindow(pid, created);
-            if (window != IntPtr.Zero)
+            var candidates = ConsentWindows(pid, created);
+            foreach (var window in candidates)
             {
-                var root = AutomationElement.FromHandle(window);
-                if (root != null)
+                try
                 {
+                    var root = AutomationElement.FromHandle(window);
+                    if (root == null) continue;
                     var buttons = ConsentButtons(root);
-                    if (buttons != null && FindButton(buttons, window, true) != null &&
-                        FindButton(buttons, window, false) != null)
-                    {
-                        var snapshot = ReadLabels(root, window);
-                        snapshot.jpeg = CaptureJpeg(window);
-                        if (snapshot.jpeg != null && ConsentWindow(pid, created) == window) return snapshot;
-                    }
+                    if (buttons == null || FindButton(buttons, window, true) == null ||
+                        FindButton(buttons, window, false) == null) continue;
+                    var snapshot = ReadLabels(root, window);
+                    snapshot.jpeg = CaptureJpeg(window);
+                    if (snapshot.jpeg != null && IsCurrentConsentWindow(pid, created, window)) return snapshot;
                 }
+                catch (ElementNotAvailableException) { } // A backdrop or dialog can disappear during enumeration.
+                catch (COMException) { }
             }
             Thread.Sleep(80);
         } while (waiting.ElapsedMilliseconds < 1500);
@@ -115,15 +116,16 @@ internal static class UacPrompt
     // 0 = helper failure, 1 = invoked and closed, 2 = prompt no longer current.
     internal static byte Answer(uint pid, long created, long capturedWindow, bool yes)
     {
-        var window = ConsentWindow(pid, created);
-        if (window == IntPtr.Zero || window.ToInt64() != capturedWindow) return 2;
+        if (capturedWindow == 0) return 2;
+        var window = new IntPtr(capturedWindow);
+        if (!IsCurrentConsentWindow(pid, created, window)) return 2;
         var root = AutomationElement.FromHandle(window);
         var buttons = root == null ? null : ConsentButtons(root);
         if (buttons == null) return 0;
         var button = FindButton(buttons, window, yes);
         object pattern;
         if (button == null || !button.TryGetCurrentPattern(InvokePattern.Pattern, out pattern)) return 0;
-        if (ConsentWindow(pid, created) != window) return 2;
+        if (!IsCurrentConsentWindow(pid, created, window)) return 2;
         ((InvokePattern)pattern).Invoke();
         var waiting = Stopwatch.StartNew();
         while (waiting.ElapsedMilliseconds < 800)
@@ -135,17 +137,64 @@ internal static class UacPrompt
         return 0;
     }
 
-    private static IntPtr ConsentWindow(uint pid, long created)
+    /// <summary>
+    /// Orders candidate top-level windows for a consent.exe prompt. On Default, only the foreground
+    /// window is accepted so a background prompt can never be read or clicked behind another app.
+    /// On Winlogon, consent.exe owns the isolated secure desktop and also creates a dimmed backdrop
+    /// window that can take or clear foreground when clicked, so visible non-iconic windows owned by
+    /// the verified consent.exe PID are included after any foreground match.
+    /// </summary>
+    internal static IntPtr[] OrderConsentWindowCandidates(IntPtr foreground, uint foregroundOwner, bool foregroundVisible,
+        uint targetPid, IntPtr[] visibleOwnedWindows, bool allowDesktopFallback)
+    {
+        var ordered = new List<IntPtr>(4);
+        if (foreground != IntPtr.Zero && foregroundOwner == targetPid && foregroundVisible)
+            ordered.Add(foreground);
+        if (allowDesktopFallback && visibleOwnedWindows != null)
+        {
+            foreach (var candidate in visibleOwnedWindows)
+            {
+                if (candidate != IntPtr.Zero && !ordered.Contains(candidate))
+                    ordered.Add(candidate);
+            }
+        }
+        return ordered.ToArray();
+    }
+
+    private static bool IsCurrentConsentWindow(uint pid, long created, IntPtr target)
+    {
+        return target != IntPtr.Zero && ConsentWindows(pid, created).Contains(target);
+    }
+
+    private static IntPtr[] ConsentWindows(uint pid, long created)
     {
         bool ordinary;
         uint session = SessionService.ActiveConsoleSession;
         if (created <= 0 || !SessionService.IsConsoleUnlocked(session) ||
             !DesktopHost.Native.AttachSecureInputDesktop(out ordinary) || !DesktopHost.Native.InputAllowed() ||
-            ProcessCreation(pid, session) != created) return IntPtr.Zero;
+            ProcessCreation(pid, session) != created) return new IntPtr[0];
         IntPtr foreground = GetForegroundWindow();
-        uint owner;
-        GetWindowThreadProcessId(foreground, out owner);
-        return owner == pid && IsWindowVisible(foreground) ? foreground : IntPtr.Zero;
+        uint foregroundOwner = 0;
+        bool foregroundVisible = false;
+        if (foreground != IntPtr.Zero)
+        {
+            GetWindowThreadProcessId(foreground, out foregroundOwner);
+            foregroundVisible = IsWindowVisible(foreground) && !IsIconic(foreground);
+        }
+        bool onWinlogon = DesktopHost.Native.OnWinlogonDesktop();
+        IntPtr[] owned = null;
+        if (onWinlogon)
+        {
+            var list = new List<IntPtr>(4);
+            EnumWindows((window, unused) => {
+                uint owner;
+                GetWindowThreadProcessId(window, out owner);
+                if (owner == pid && IsWindowVisible(window) && !IsIconic(window)) list.Add(window);
+                return true;
+            }, IntPtr.Zero);
+            owned = list.ToArray();
+        }
+        return OrderConsentWindowCandidates(foreground, foregroundOwner, foregroundVisible, pid, owned, onWinlogon);
     }
 
     private static AutomationElement[] ConsentButtons(AutomationElement root)
@@ -236,7 +285,8 @@ internal static class UacPrompt
     {
         WindowRect frame;
         if (!GetWindowRect(window, out frame)) return null;
-        var screen = Screen.FromHandle(window).Bounds;
+        Rectangle screen;
+        if (!DesktopHost.Native.TryGetWindowMonitorBounds(window, out screen)) return null;
         var area = Rectangle.Intersect(Rectangle.FromLTRB(frame.Left, frame.Top, frame.Right, frame.Bottom), screen);
         if (area.Width < 1 || area.Height < 1) return null;
         using (var source = new Bitmap(area.Width, area.Height, PixelFormat.Format24bppRgb))

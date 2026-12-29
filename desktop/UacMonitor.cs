@@ -1,56 +1,194 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
 using System.Management;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
 internal sealed class UacMonitor : IDisposable
 {
     private const int JournalSize = 128;
+    private const string StartTraceQuery = "SELECT * FROM Win32_ProcessStartTrace WHERE ProcessName = 'consent.exe'";
+    private const string StopTraceQuery = "SELECT * FROM Win32_ProcessStopTrace WHERE ProcessName = 'consent.exe'";
     // The phone offers Yes / No only with a picture of the prompt, so keep trying while the prompt is open.
     private static readonly TimeSpan FirstRetry = TimeSpan.FromMilliseconds(300);
     private static readonly TimeSpan SlowestRetry = TimeSpan.FromSeconds(5);
+    // Independent safety-net poll so prompts are caught even if WMI stops delivering or no pipe poll arrives immediately.
+    internal static readonly TimeSpan SafetyPollInterval = TimeSpan.FromSeconds(1);
+    // Cooldown between WMI re-subscription attempts so an unavailable WMI service never spins or floods the Event Log.
+    internal static readonly TimeSpan WatcherRetryInterval = TimeSpan.FromSeconds(15);
     // A prompt raised by a background program waits minimized in the taskbar. Try to open it for about a minute.
     private const int MaxOpenAttempts = 12;
     private static readonly DateTime UnixEpoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
     private static readonly SecurityIdentifier SystemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
 
+    internal interface ITraceWatcher : IDisposable
+    {
+        void Start();
+    }
+
+    internal struct ConsentProcessInfo
+    {
+        internal uint Pid;
+        internal uint Session;
+        internal DateTime StartTimeUtc;
+    }
+
+    private sealed class ManagementTraceWatcher : ITraceWatcher
+    {
+        private readonly ManagementEventWatcher watcher;
+        private readonly Action<ManagementBaseObject> onEvent;
+        private readonly Action<string> onStopped;
+
+        internal ManagementTraceWatcher(string query, Action<ManagementBaseObject> onEvent, Action<string> onStopped)
+        {
+            this.onEvent = onEvent;
+            this.onStopped = onStopped;
+            watcher = new ManagementEventWatcher(query);
+            watcher.EventArrived += HandleEventArrived;
+            watcher.Stopped += HandleStopped;
+        }
+
+        public void Start()
+        {
+            watcher.Start();
+        }
+
+        private void HandleEventArrived(object sender, EventArrivedEventArgs args)
+        {
+            if (args == null || args.NewEvent == null) return;
+            onEvent(args.NewEvent);
+        }
+
+        private void HandleStopped(object sender, StoppedEventArgs args)
+        {
+            string status = "unknown";
+            if (args != null)
+            {
+                try { status = args.Status.ToString(); }
+                catch (Exception) { }
+            }
+            onStopped(status);
+        }
+
+        public void Dispose()
+        {
+            watcher.EventArrived -= HandleEventArrived;
+            watcher.Stopped -= HandleStopped;
+            try { watcher.Stop(); }
+            catch (ManagementException) { }
+            catch (COMException) { }
+            catch (InvalidOperationException) { } // also covers ObjectDisposedException
+            try { watcher.Dispose(); }
+            catch (ManagementException) { }
+            catch (COMException) { }
+            catch (InvalidOperationException) { }
+        }
+    }
+
     private readonly Func<uint, bool> isOwnerConsole;
     private readonly Func<uint, bool> isUnlocked;
     private readonly Action<string> logWarning;
+    private readonly Action<string> logInfo;
     private readonly Func<uint, uint, long, bool, Task<UacPrompt.Snapshot>> capture;
+    private readonly Func<uint, uint, long> processCreation;
+    private readonly Func<string, Action<ManagementBaseObject>, Action<string>, ITraceWatcher> watcherFactory;
+    private readonly Func<ConsentProcessInfo[]> listConsentProcesses;
+    private readonly Func<TimeSpan> elapsed;
     private readonly object gate = new object();
     private readonly string generation = Guid.NewGuid().ToString("N");
     private readonly Queue<PromptEvent> events = new Queue<PromptEvent>();
     private readonly Dictionary<uint, LivePrompt> active = new Dictionary<uint, LivePrompt>();
-    private readonly ManagementEventWatcher started;
-    private readonly ManagementEventWatcher stopped;
+    private readonly Timer safetyTimer;
+    private ITraceWatcher started;
+    private ITraceWatcher stopped;
+    private bool watchersHealthy;
+    private TimeSpan? lastWatcherAttempt;
+    private int watcherEpoch;
+    private bool watcherBusy;
+    private int pollBusy;
     private int sequence;
     private bool disposed;
 
     internal UacMonitor(Func<uint, bool> isOwnerConsole, Func<uint, bool> isUnlocked, Action<string> logWarning,
-        Func<uint, uint, long, bool, Task<UacPrompt.Snapshot>> capture)
+        Func<uint, uint, long, bool, Task<UacPrompt.Snapshot>> capture, Action<string> logInfo = null)
+        : this(isOwnerConsole, isUnlocked, logWarning, capture, logInfo, UacPrompt.ProcessCreation,
+            CreateManagementWatcher, ListLiveConsentProcesses, SafetyPollInterval, CreateClock())
+    {
+    }
+
+    internal UacMonitor(Func<uint, bool> isOwnerConsole, Func<uint, bool> isUnlocked, Action<string> logWarning,
+        Func<uint, uint, long, bool, Task<UacPrompt.Snapshot>> capture, Action<string> logInfo,
+        Func<uint, uint, long> processCreation,
+        Func<string, Action<ManagementBaseObject>, Action<string>, ITraceWatcher> watcherFactory,
+        Func<ConsentProcessInfo[]> listConsentProcesses, TimeSpan pollInterval, Func<TimeSpan> elapsed)
     {
         this.isOwnerConsole = isOwnerConsole;
         this.isUnlocked = isUnlocked;
-        this.logWarning = logWarning;
+        this.logWarning = logWarning ?? delegate { };
+        this.logInfo = logInfo ?? delegate { };
         this.capture = capture;
-        started = new ManagementEventWatcher("SELECT * FROM Win32_ProcessStartTrace WHERE ProcessName = 'consent.exe'");
-        stopped = new ManagementEventWatcher("SELECT * FROM Win32_ProcessStopTrace WHERE ProcessName = 'consent.exe'");
-        started.EventArrived += OnStarted;
-        stopped.EventArrived += OnStopped;
-        try
+        this.processCreation = processCreation ?? UacPrompt.ProcessCreation;
+        this.watcherFactory = watcherFactory ?? CreateManagementWatcher;
+        this.listConsentProcesses = listConsentProcesses ?? ListLiveConsentProcesses;
+        this.elapsed = elapsed;
+
+        if (pollInterval > TimeSpan.Zero)
+            safetyTimer = new Timer(OnSafetyTick, null, TimeSpan.Zero, pollInterval);
+    }
+
+    private static Func<TimeSpan> CreateClock()
+    {
+        var clock = Stopwatch.StartNew();
+        return () => clock.Elapsed;
+    }
+
+    private void DisposeWatcher(ITraceWatcher watcher)
+    {
+        try { if (watcher != null) watcher.Dispose(); }
+        catch (Exception error) { logWarning("Could not dispose a UAC process trace (" + error.GetType().Name + ")."); }
+    }
+
+    private static ITraceWatcher CreateManagementWatcher(string query, Action<ManagementBaseObject> onEvent,
+        Action<string> onStopped)
+    {
+        return new ManagementTraceWatcher(query, onEvent, onStopped);
+    }
+
+    private static ConsentProcessInfo[] ListLiveConsentProcesses()
+    {
+        Process[] processes;
+        try { processes = Process.GetProcessesByName("consent"); }
+        catch (InvalidOperationException) { return new ConsentProcessInfo[0]; }
+        catch (Win32Exception) { return new ConsentProcessInfo[0]; }
+        if (processes == null || processes.Length == 0) return new ConsentProcessInfo[0];
+
+        var list = new List<ConsentProcessInfo>(processes.Length);
+        foreach (var process in processes)
         {
-            stopped.Start();
-            started.Start();
+            if (process == null) continue;
+            using (process)
+            {
+                try
+                {
+                    if (process.HasExited || process.Id <= 0 || process.SessionId < 0) continue;
+                    list.Add(new ConsentProcessInfo {
+                        Pid = (uint)process.Id,
+                        Session = (uint)process.SessionId,
+                        StartTimeUtc = process.StartTime.ToUniversalTime(),
+                    });
+                }
+                catch (InvalidOperationException) { }
+                catch (Win32Exception) { }
+                catch (NotSupportedException) { }
+            }
         }
-        catch (ManagementException) { logWarning("The UAC process trace is unavailable."); }
-        catch (COMException) { logWarning("The UAC process trace is unavailable."); }
-        catch (UnauthorizedAccessException) { logWarning("The UAC process trace is unavailable."); }
+        return list.ToArray();
     }
 
     internal static bool TryReadUInt32(object raw, out uint value)
@@ -64,15 +202,142 @@ internal sealed class UacMonitor : IDisposable
         return false;
     }
 
-    private void OnStarted(object sender, EventArrivedEventArgs args)
+    /// <summary>
+    /// Rejects non-SYSTEM SIDs fast on the WMI trace path. When WMI omits Sid (null/empty),
+    /// returns true so Begin -> UacPrompt.ProcessCreation validates the live process token and System32 path.
+    /// </summary>
+    internal static bool IsAcceptableTraceSid(byte[] sid)
     {
-        if (args == null || args.NewEvent == null) return;
-        using (var item = args.NewEvent)
+        if (sid == null || sid.Length == 0) return true;
+        try { return SystemSid.Equals(new SecurityIdentifier(sid, 0)); }
+        catch (ArgumentException) { return false; }
+    }
+
+    internal bool WatchersHealthy
+    {
+        get { lock (gate) return watchersHealthy; }
+    }
+
+    private void ScheduleWatcherRetry()
+    {
+        lock (gate)
         {
-            try
+            if (disposed || watcherBusy || watchersHealthy ||
+                (lastWatcherAttempt.HasValue && elapsed() - lastWatcherAttempt.Value < WatcherRetryInterval)) return;
+            watcherBusy = true;
+            lastWatcherAttempt = elapsed();
+        }
+        // WMI can block in Start or Stop. Keep the process poll independent of subscription work.
+        Task.Run((Action)RefreshWatchers);
+    }
+
+    private void RefreshWatchers()
+    {
+        ITraceWatcher oldStarted, oldStopped, newStarted = null, newStopped = null;
+        int epoch;
+        lock (gate)
+        {
+            epoch = ++watcherEpoch;
+            oldStarted = started;
+            oldStopped = stopped;
+            started = stopped = null;
+        }
+        try
+        {
+            DisposeWatcher(oldStarted);
+            DisposeWatcher(oldStopped);
+            lock (gate) { if (disposed) return; }
+
+            newStopped = watcherFactory(StopTraceQuery, item => OnStopped(epoch, item),
+                status => OnWatcherStopped(epoch, status));
+            newStarted = watcherFactory(StartTraceQuery, item => OnStarted(epoch, item),
+                status => OnWatcherStopped(epoch, status));
+            newStopped.Start();
+            newStarted.Start();
+            lock (gate)
+            {
+                // WMI can signal Stopped before Start returns.
+                if (disposed || epoch != watcherEpoch) return;
+                started = newStarted;
+                stopped = newStopped;
+                newStarted = newStopped = null;
+                watchersHealthy = true;
+            }
+            logInfo("UAC process trace watchers active.");
+        }
+        catch (Exception error)
+        {
+            logWarning("The UAC process trace is unavailable (" + error.GetType().Name + ").");
+        }
+        finally
+        {
+            DisposeWatcher(newStarted);
+            DisposeWatcher(newStopped);
+            lock (gate) watcherBusy = false;
+        }
+    }
+
+    private void OnWatcherStopped(int epoch, string status)
+    {
+        lock (gate)
+        {
+            if (disposed || epoch != watcherEpoch) return;
+            watcherEpoch++;
+            watchersHealthy = false;
+        }
+        logWarning("UAC process trace stopped (" + status + "); will re-subscribe.");
+    }
+
+    private void OnSafetyTick(object unused)
+    {
+        PollAndMaintain();
+    }
+
+    internal void PollAndMaintain()
+    {
+        if (Interlocked.Exchange(ref pollBusy, 1) != 0) return;
+        try
+        {
+            ScheduleWatcherRetry();
+            lock (gate) { if (disposed) return; }
+            ConsentProcessInfo[] candidates = listConsentProcesses();
+            lock (gate)
+            {
+                if (disposed) return;
+                SweepClosedPromptsLocked();
+                foreach (var candidate in candidates)
+                    Begin(candidate.Pid, candidate.Session, Milliseconds(candidate.StartTimeUtc), true);
+            }
+        }
+        catch (Exception error)
+        {
+            logWarning("Could not poll for UAC prompts (" + error.GetType().Name + ").");
+        }
+        finally
+        {
+            Volatile.Write(ref pollBusy, 0);
+        }
+    }
+
+    private void SweepClosedPromptsLocked()
+    {
+        long at = Milliseconds(DateTime.UtcNow);
+        foreach (var item in active.ToArray())
+        {
+            if (!IsOpen(item.Key, item.Value))
+                Complete(item.Key, item.Value.Event, at);
+        }
+    }
+
+    private void OnStarted(int epoch, ManagementBaseObject item)
+    {
+        if (item == null) return;
+        try
+        {
+            using (item)
             {
                 var sid = item["Sid"] as byte[];
-                if (sid == null || !SystemSid.Equals(new SecurityIdentifier(sid, 0))) return;
+                if (!IsAcceptableTraceSid(sid)) return;
                 uint session;
                 uint pid;
                 if (!TryReadUInt32(item["SessionID"], out session) || !TryReadUInt32(item["ProcessID"], out pid))
@@ -80,17 +345,17 @@ internal sealed class UacMonitor : IDisposable
                     logWarning("Ignored a UAC process trace with missing session or process id.");
                     return;
                 }
-                if (!isOwnerConsole(session)) return;
-                lock (gate) Begin(pid, session, TraceTime(item));
+                lock (gate)
+                {
+                    if (epoch == watcherEpoch) Begin(pid, session, TraceTime(item), false);
+                }
             }
-            catch (ArgumentException) { logWarning("Ignored an invalid UAC process trace."); }
-            catch (ManagementException) { logWarning("Could not read a UAC process trace."); }
         }
+        catch (Exception error) { logWarning("Could not read a UAC start trace (" + error.GetType().Name + ")."); }
     }
 
     private static long TraceTime(ManagementBaseObject item)
     {
-        if (item == null) return Milliseconds(DateTime.UtcNow);
         var created = item["TIME_CREATED"];
         if (created is ulong && (ulong)created <= Int64.MaxValue)
         {
@@ -102,10 +367,10 @@ internal sealed class UacMonitor : IDisposable
 
     private static long Milliseconds(DateTime time) { return (long)(time - UnixEpoch).TotalMilliseconds; }
 
-    private void Begin(uint pid, uint session, long at)
+    private void Begin(uint pid, uint session, long at, bool fromPoll)
     {
-        if (disposed || active.ContainsKey(pid)) return;
-        long created = UacPrompt.ProcessCreation(pid, session);
+        if (disposed || active.ContainsKey(pid) || !isOwnerConsole(session)) return;
+        long created = processCreation(pid, session);
         if (created == 0) return;
         var prompt = new PromptEvent {
             id = Guid.NewGuid().ToString("N"),
@@ -117,6 +382,16 @@ internal sealed class UacMonitor : IDisposable
         var live = new LivePrompt { Event = prompt, Created = created };
         active.Add(pid, live);
         Append(prompt);
+        if (fromPoll)
+        {
+            logWarning("UAC prompt detected by consent.exe poll safety net (id=" + prompt.id +
+                ", pid=" + pid + ", session=" + session + ").");
+        }
+        else
+        {
+            logInfo("UAC prompt detected via WMI trace (id=" + prompt.id +
+                ", pid=" + pid + ", session=" + session + ").");
+        }
         Task.Run(() => Capture(pid, live));
     }
 
@@ -164,12 +439,12 @@ internal sealed class UacMonitor : IDisposable
         return null;
     }
 
-    private void OnStopped(object sender, EventArrivedEventArgs args)
+    private void OnStopped(int epoch, ManagementBaseObject item)
     {
-        if (args == null || args.NewEvent == null) return;
-        using (var item = args.NewEvent)
+        if (item == null) return;
+        try
         {
-            try
+            using (item)
             {
                 uint pid;
                 uint session;
@@ -181,14 +456,13 @@ internal sealed class UacMonitor : IDisposable
                 lock (gate)
                 {
                     LivePrompt live;
-                    if (!disposed && active.TryGetValue(pid, out live) && live != null && live.Event != null &&
-                        live.Event.session == session &&
-                        TraceTime(item) >= Milliseconds(DateTime.FromFileTimeUtc(live.Created)))
+                    if (!disposed && epoch == watcherEpoch && active.TryGetValue(pid, out live) &&
+                        live.Event.session == session && !IsOpen(pid, live))
                         Complete(pid, live.Event, TraceTime(item));
                 }
             }
-            catch (ManagementException) { logWarning("Could not read a UAC process trace."); }
         }
+        catch (Exception error) { logWarning("Could not read a UAC stop trace (" + error.GetType().Name + ")."); }
     }
 
     internal void ClearSession(uint sessionId)
@@ -209,6 +483,7 @@ internal sealed class UacMonitor : IDisposable
     {
         active.Remove(pid);
         Append(new PromptEvent { id = prompt.id, phase = "stop", session = prompt.session, seq = ++sequence, at = at });
+        logInfo("UAC prompt closed (id=" + prompt.id + ", pid=" + pid + ", session=" + prompt.session + ").");
     }
 
     private void Append(PromptEvent item)
@@ -221,28 +496,7 @@ internal sealed class UacMonitor : IDisposable
     {
         lock (gate)
         {
-            foreach (var item in active.ToArray())
-            {
-                if (item.Value != null && item.Value.Event != null && !IsOpen(item.Key, item.Value))
-                    Complete(item.Key, item.Value.Event, Milliseconds(DateTime.UtcNow));
-            }
-            // Recover an already-open prompt or a missed trace. The token and system path
-            // prevent a user's unrelated executable named consent.exe from raising alerts.
-            foreach (var process in Process.GetProcessesByName("consent"))
-            {
-                if (process == null) continue;
-                using (process)
-                {
-                    try
-                    {
-                        uint pid = (uint)process.Id, session = (uint)process.SessionId;
-                        if (active.ContainsKey(pid) || process.HasExited || !isOwnerConsole(session)) continue;
-                        Begin(pid, session, Milliseconds(process.StartTime.ToUniversalTime()));
-                    }
-                    catch (InvalidOperationException) { }
-                    catch (System.ComponentModel.Win32Exception) { }
-                }
-            }
+            if (!disposed) SweepClosedPromptsLocked();
             // Only the current visible prompt has a screenshot. Journal entries carry metadata only.
             // A locked laptop still announces its prompts, without their picture or buttons.
             bool locked = active.Values.Any(live => live != null && live.Event != null && !isUnlocked(live.Event.session));
@@ -259,7 +513,7 @@ internal sealed class UacMonitor : IDisposable
     private bool IsOpen(uint pid, LivePrompt live)
     {
         return live != null && live.Event != null &&
-            isOwnerConsole(live.Event.session) && UacPrompt.ProcessCreation(pid, live.Event.session) == live.Created;
+            isOwnerConsole(live.Event.session) && processCreation(pid, live.Event.session) == live.Created;
     }
 
     internal byte BeginAnswer(string id, out uint pid, out uint session, out long created, out long window)
@@ -283,13 +537,23 @@ internal sealed class UacMonitor : IDisposable
 
     public void Dispose()
     {
+        ITraceWatcher oldStarted;
+        ITraceWatcher oldStopped;
         lock (gate)
         {
+            if (disposed) return;
             disposed = true;
+            watchersHealthy = false;
+            watcherEpoch++;
             active.Clear();
+            oldStarted = started;
+            oldStopped = stopped;
+            started = null;
+            stopped = null;
         }
-        if (started != null) started.Dispose();
-        if (stopped != null) stopped.Dispose();
+        if (safetyTimer != null) safetyTimer.Dispose();
+        DisposeWatcher(oldStarted);
+        DisposeWatcher(oldStopped);
     }
 
     private sealed class PromptEvent

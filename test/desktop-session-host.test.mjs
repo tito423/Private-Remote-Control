@@ -9,7 +9,7 @@ import path from 'node:path'
 import { Writable } from 'node:stream'
 import { test } from 'node:test'
 import { makeDesktop } from '../desktop/desktop.mjs'
-import { makeUacAlerts } from '../desktop/uac-alerts.mjs'
+import { makeUacAlerts, watchUacAlerts } from '../desktop/uac-alerts.mjs'
 import { startScheduledServer } from '../desktop/boot-server.mjs'
 import { logConsoleToFile, whileHeld } from '../audit.mjs'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -499,4 +499,41 @@ test('The service writes its messages to a file without secrets', async (t) => {
   assert.match(lines[0], /warn Desktop stream failed: HTTP 503$/)
   assert.match(lines[1], /REDACTED/)
   assert.doesNotMatch(lines[1], /a{43}/)
+})
+
+test('watchUacAlerts stops serving stale prompts on repeated refusals or exceptions and logs outage transitions once', async () => {
+  const phone = { id: 'phone', trusted: true, platform: 'android', legacy: false }
+  const alerts = makeUacAlerts({
+    auth: { listDevices: async () => [phone], getDeviceById: async () => phone },
+    audit: { log() {} }, isViewOnly: () => false, pictureWaitMs: 1,
+  })
+  const generation = '8'.repeat(32), promptId = '9'.repeat(32)
+  const image = { id: promptId, jpeg: Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64') }
+  const warnings = [], infos = []
+  const abort = new AbortController()
+  let step = 0
+  let staleAlertsMidOutage = null
+  const loop = watchUacAlerts(alerts, abort.signal, async () => {
+    step++
+    if (step === 1) return { snapshot: { generation, events: [{ id: promptId, phase: 'start', seq: 1 }], image } }
+    if (step === 2) {
+      await delay(25)
+      throw Object.assign(new Error('pipe broken'), { code: 'EPIPE' })
+    }
+    if (step === 3) {
+      staleAlertsMidOutage = (await alerts.read(phone, '', { destroyed: false })).alerts.length
+      return { refusal: 'pipe-unavailable' }
+    }
+    return { snapshot: { generation, events: [{ id: promptId, phase: 'start', seq: 1 }], image } }
+  }, {
+    staleMs: 15,
+    pollMs: 5,
+    log: { warn: (m) => warnings.push(m), log: (m) => { infos.push(m); abort.abort() } },
+  })
+  await loop
+  assert.equal(staleAlertsMidOutage, 0, 'thrown snapshot errors clear stale online alerts past staleMs')
+  assert.deepEqual(warnings, ['UAC alerts snapshot unavailable: EPIPE'])
+  assert.deepEqual(infos, ['UAC alerts snapshot restored'])
+  const current = await alerts.read(phone, '', { destroyed: false })
+  assert.equal(current.alerts.length, 1)
 })

@@ -740,7 +740,7 @@ export async function serve(config, {
   }
   if (uacSnapshot || (useWindowsDesktop && process.platform === 'win32' && !config.demo && config.desktop?.binary)) {
     const watching = new AbortController()
-    void watchUacAlerts(uacAlerts, watching.signal, uacSnapshot)
+    void watchUacAlerts(uacAlerts, watching.signal, uacSnapshot, { log: uacSnapshot ? null : console })
     app.once('close', () => watching.abort())
   }
 

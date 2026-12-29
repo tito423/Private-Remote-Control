@@ -32,6 +32,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
+import android.text.Editable;
 import android.text.InputType;
 import android.util.Base64;
 import android.view.Gravity;
@@ -2445,6 +2446,10 @@ public final class DesktopActivity extends LocalizedActivity {
     private void pointer(String operation) { queue(Remote.object("op", operation)); }
     private void press(int value, int mods) { queue(Remote.object("op", "key", "key", value, "mod", mods)); }
 
+    // Keep each text event below the server's limit and small enough to batch with other input.
+    private static final int MAX_TEXT_EVENT_UNITS = 500;
+    private static final int MAX_TYPED_UNITS = 8000;
+
     private void type(CharSequence value) {
         if (stickyMods != 0 && value.length() == 1) {
             char ch = Character.toUpperCase(value.charAt(0));
@@ -2457,10 +2462,13 @@ public final class DesktopActivity extends LocalizedActivity {
                 return;
             }
         }
-        int safeLength = Math.min(8000, value.length());
+        int safeLength = Math.min(MAX_TYPED_UNITS, value.length());
+        if (safeLength > 0 && safeLength < value.length() && Character.isHighSurrogate(value.charAt(safeLength - 1))) {
+            safeLength--;
+        }
         int index = 0;
         while (index < safeLength) {
-            int end = Math.min(safeLength, index + 500);
+            int end = Math.min(safeLength, index + MAX_TEXT_EVENT_UNITS);
             if (end < safeLength && Character.isHighSurrogate(value.charAt(end - 1))) end--;
             queue(Remote.object("op", "text", "text", value.subSequence(index, end).toString()));
             index = end;
@@ -2469,7 +2477,19 @@ public final class DesktopActivity extends LocalizedActivity {
 
     private void queue(JSONObject command) {
         if (session.isEmpty() || stopped || locked || viewOnly) return;
-        if ("move".equals(command.optString("op")) && !events.isEmpty() && "move".equals(events.peekLast().optString("op"))) events.removeLast();
+        JSONObject previous = events.peekLast();
+        String operation = command.optString("op");
+        if (previous != null && operation.equals(previous.optString("op"))) {
+            if ("move".equals(operation)) events.removeLast();
+            if ("text".equals(operation)) {
+                String earlier = previous.optString("text");
+                String later = command.optString("text");
+                if (earlier.length() + later.length() <= MAX_TEXT_EVENT_UNITS) {
+                    events.removeLast();
+                    command = Remote.object("op", "text", "text", earlier + later);
+                }
+            }
+        }
         if (events.size() >= 800) {
             handleConnectionFailure(new java.net.SocketTimeoutException("input backlog"), null, false, false);
             return;
@@ -3123,12 +3143,40 @@ public final class DesktopActivity extends LocalizedActivity {
             info.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | InputType.TYPE_TEXT_FLAG_MULTI_LINE;
             info.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING | EditorInfo.IME_ACTION_NONE;
             return new BaseInputConnection(this, true) {
-                @Override public boolean commitText(CharSequence value, int cursor) { if (value != null) type(value); return true; }
+                @Override public boolean commitText(CharSequence value, int cursor) {
+                    // The IME owns provisional text locally. Only the final replacement goes to Windows.
+                    String committed = value == null ? "" : value.toString();
+                    getEditable().clear();
+                    removeComposingSpans(getEditable());
+                    if (!committed.isEmpty()) type(committed);
+                    return true;
+                }
+
+                @Override public boolean finishComposingText() {
+                    // Some keyboards finalize a composition without a commitText call.
+                    Editable editable = getEditable();
+                    int start = getComposingSpanStart(editable), end = getComposingSpanEnd(editable);
+                    String committed = start >= 0 && end > start ? editable.subSequence(start, end).toString() : "";
+                    return commitText(committed, 1);
+                }
+
+                @Override public void closeConnection() {
+                    // Closing an obsolete connection must never forward its unfinished composition.
+                    getEditable().clear();
+                    removeComposingSpans(getEditable());
+                    super.closeConnection();
+                }
+
                 @Override public boolean deleteSurroundingText(int left, int right) {
                     for (int count = 0; count < Math.min(20, left); count++) press(8, 0);
                     for (int count = 0; count < Math.min(20, right); count++) press(46, 0);
                     return true;
                 }
+
+                @Override public boolean deleteSurroundingTextInCodePoints(int left, int right) {
+                    return deleteSurroundingText(left, right);
+                }
+
                 @Override public boolean sendKeyEvent(KeyEvent event) { return event.getAction() != KeyEvent.ACTION_DOWN || keyEvent(event); }
             };
         }

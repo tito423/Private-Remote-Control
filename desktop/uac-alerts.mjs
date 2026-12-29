@@ -262,22 +262,43 @@ export function makeUacAlerts({ auth, audit, isViewOnly, submitAnswer = answerUa
   return { update, read, mayOpen, image, answer, setViewer, control, invalidate, stopWatching }
 }
 
-export async function watchUacAlerts(alerts, signal, readSnapshot = readUacSnapshot) {
+export async function watchUacAlerts(alerts, signal, readSnapshot = readUacSnapshot, {
+  staleMs = 5_000,
+  pollMs = 600,
+  log = null,
+} = {}) {
   let lastSuccess = 0
+  let reportedOutage = false
+  function markFailure(reason, now) {
+    if (lastSuccess && now - lastSuccess > staleMs) {
+      alerts.stopWatching()
+      lastSuccess = 0
+    }
+    if (!reportedOutage && !signal.aborted) {
+      reportedOutage = true
+      log?.warn?.('UAC alerts snapshot unavailable: ' + (reason || 'read-failed'))
+    }
+  }
   while (!signal.aborted) {
     try {
-      const { snapshot } = await readSnapshot({ signal })
+      const reply = await readSnapshot({ signal })
+      if (signal.aborted) break
+      const snapshot = reply?.snapshot
       if (snapshot) {
         await alerts.update(snapshot)
         lastSuccess = Date.now()
-      } else if (lastSuccess && Date.now() - lastSuccess > 5_000) {
-        alerts.stopWatching()
-        lastSuccess = 0
+        if (reportedOutage) {
+          reportedOutage = false
+          log?.log?.('UAC alerts snapshot restored')
+        }
+      } else {
+        markFailure(reply?.refusal ?? 'empty-snapshot', Date.now())
       }
-    } catch {
+    } catch (error) {
       // A failed local read or registry lookup is retried, with no data sent to devices.
+      markFailure(error?.code ?? error?.name ?? 'exception', Date.now())
     }
-    try { await delay(600, undefined, { signal, ref: false }) }
+    try { await delay(pollMs, undefined, { signal, ref: false }) }
     catch { break }
   }
 }

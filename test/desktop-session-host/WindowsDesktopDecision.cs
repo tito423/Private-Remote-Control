@@ -1,8 +1,15 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Drawing;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.ServiceProcess;
+using System.Threading;
 using System.Threading.Tasks;
+using System.Web.Script.Serialization;
 
 internal static class WindowsDesktopDecision
 {
@@ -31,11 +38,16 @@ internal static class WindowsDesktopDecision
     private static void Main()
     {
         StopBarFolds();
-        Expect(SessionService.ConsoleLocked, "Default", true);
+        Expect(SessionService.ConsoleLocked, "Default", false);
         Expect(SessionService.ConsoleLocked, "Winlogon", true);
         Expect(SessionService.ConsoleUnlocked, "Winlogon", true);
         Expect(SessionService.ConsoleUnlocked, "Default", false);
-        Expect(-1, "Default", false);
+        Expect(SessionService.ConsoleFlagsUnknown, "Default", false);
+        DesktopHost.Native.FollowAllDesktops = true;
+        Expect(SessionService.ConsoleUnlocked, "Default", true);
+        Expect(SessionService.ConsoleUnlocked, "OtherDesktop", false);
+        Expect(SessionService.ConsoleUnavailable, "Winlogon", false);
+        DesktopHost.Native.FollowAllDesktops = false;
         DesktopHost.Native.SignInOnly = true;
         Expect(-1, "Winlogon", true);
         Expect(SessionService.ConsoleLocked, "Default", false);
@@ -64,6 +76,12 @@ internal static class WindowsDesktopDecision
         ClosedPromptStopsTheRetries();
         FormatFailureIncludesStackRedactsAndTrims();
         SessionGuardsAndNullInputs();
+        TraceSidAndOwnerConsoleDecisions();
+        UacMonitorRecoversWatchersAndPollsSafetyNet();
+        ConsentWindowSelectionRespectsDesktopIsolation();
+        InputLogBudgetAndMonitorCoordinates();
+        DefaultTextPreservesUnicode();
+        MonitorBoundsResolutionNeverBlocksSetThreadDesktop();
     }
 
     private static void FormatFailureIncludesStackRedactsAndTrims()
@@ -129,6 +147,7 @@ internal static class WindowsDesktopDecision
 
         Check(SessionService.ShouldClearSessionPrompts(SessionChangeReason.SessionLogoff), "clear on logoff");
         Check(SessionService.ShouldClearSessionPrompts(SessionChangeReason.ConsoleDisconnect), "clear on disconnect");
+        Check(SessionService.ShouldClearSessionPrompts(SessionChangeReason.RemoteConnect), "clear on remote takeover");
         Check(!SessionService.ShouldClearSessionPrompts(SessionChangeReason.SessionLock), "keep on lock");
         Check(!SessionService.ShouldClearSessionPrompts(SessionChangeReason.SessionUnlock), "keep on unlock");
         Check(!SessionService.ShouldClearSessionPrompts(SessionChangeReason.SessionLogon), "keep on logon");
@@ -158,6 +177,266 @@ internal static class WindowsDesktopDecision
         Check(UacMonitor.TryReadUInt32((uint)42, out readVal) && readVal == 42, "TryReadUInt32 uint");
         Check(UacMonitor.TryReadUInt32(7, out readVal) && readVal == 7, "TryReadUInt32 int");
         Check(UacMonitor.TryReadUInt32((ulong)9, out readVal) && readVal == 9, "TryReadUInt32 ulong");
+    }
+
+    private sealed class FakeTraceWatcher : UacMonitor.ITraceWatcher
+    {
+        internal readonly Action<string> OnStopped;
+        internal Action StartWork;
+        internal volatile bool Disposed;
+
+        internal FakeTraceWatcher(Action<string> onStopped)
+        {
+            OnStopped = onStopped;
+        }
+
+        public void Start()
+        {
+            if (StartWork != null) StartWork();
+        }
+
+        public void Dispose()
+        {
+            Disposed = true;
+        }
+    }
+
+    private static void TraceSidAndOwnerConsoleDecisions()
+    {
+        var systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+        var systemBytes = new byte[systemSid.BinaryLength];
+        systemSid.GetBinaryForm(systemBytes, 0);
+        Check(UacMonitor.IsAcceptableTraceSid(systemBytes), "LocalSystem SID accepted");
+        Check(UacMonitor.IsAcceptableTraceSid(null), "missing SID deferred to live token check");
+        Check(UacMonitor.IsAcceptableTraceSid(new byte[0]), "empty SID deferred to live token check");
+
+        var worldSid = new SecurityIdentifier(WellKnownSidType.WorldSid, null);
+        var worldBytes = new byte[worldSid.BinaryLength];
+        worldSid.GetBinaryForm(worldBytes, 0);
+        Check(!UacMonitor.IsAcceptableTraceSid(worldBytes), "non-SYSTEM SID rejected");
+        Check(!UacMonitor.IsAcceptableTraceSid(new byte[] { 0xFF, 0x00 }), "malformed SID bytes rejected");
+
+        foreach (SessionService.ConsoleUser user in Enum.GetValues(typeof(SessionService.ConsoleUser)))
+        {
+            bool allowed = SessionService.IsOwnerConsoleDecision(2, 2, user, SessionService.WtsActive, SessionService.WtsConsoleProtocol);
+            Check(allowed == (user == SessionService.ConsoleUser.Owner), "Only the configured owner is allowed");
+        }
+        var owner = SessionService.ConsoleUser.Owner;
+        Check(!SessionService.IsOwnerConsoleDecision(1, 2, owner, 0, 0), "inactive owner session rejected");
+        Check(!SessionService.IsOwnerConsoleDecision(0, 0, owner, 0, 0), "session 0 rejected");
+        uint none = SessionService.NoActiveConsoleSession;
+        Check(!SessionService.IsOwnerConsoleDecision(none, none, owner, 0, 0), "0xFFFFFFFF rejected");
+        Check(!SessionService.IsOwnerConsoleDecision(2, 2, owner, 4, 0), "WTSDisconnected rejected");
+        Check(!SessionService.IsOwnerConsoleDecision(2, 2, owner, 0, 2), "RDP rejected");
+        Check(!SessionService.IsOwnerConsoleDecision(2, 2, owner, -1, 0), "unverified connection rejected");
+        Check(!SessionService.IsOwnerConsoleDecision(2, 2, owner, 0, -1), "unverified protocol rejected");
+        Check(SessionService.SelectRelayMode(SessionService.ConsoleUnavailable, SessionService.ConsoleUser.None, true)
+            == SessionService.RelayMode.Refused, "a failed console query never admits a pre-logon relay");
+    }
+
+    private static void UacMonitorRecoversWatchersAndPollsSafetyNet()
+    {
+        TimeSpan elapsed = TimeSpan.Zero;
+        DateTime startedAt = DateTime.UtcNow;
+        bool alive = true;
+        bool failPoll = false;
+        int attempt = 0;
+        var watchers = new List<FakeTraceWatcher>();
+        var warnings = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using (var startEntered = new ManualResetEventSlim())
+        using (var finishStart = new ManualResetEventSlim())
+        using (var monitor = new UacMonitor(
+            session => session == 2, session => true, warnings.Enqueue,
+            (pid, session, created, mayOpen) => Task.FromResult<UacPrompt.Snapshot>(null), null,
+            (pid, session) => alive && pid == 7788 && session == 2 ? startedAt.ToFileTimeUtc() : 0,
+            (query, onEvent, onStopped) => {
+                var watcher = new FakeTraceWatcher(onStopped);
+                lock (watchers) watchers.Add(watcher);
+                if (query.Contains("StartTrace"))
+                {
+                    int startAttempt = Interlocked.Increment(ref attempt);
+                    watcher.StartWork = () => {
+                        if (startAttempt == 1)
+                        {
+                            startEntered.Set();
+                            finishStart.Wait(TimeSpan.FromSeconds(5));
+                            onStopped("CallCancelled");
+                        }
+                        if (startAttempt == 2) throw new COMException("WMI busy");
+                    };
+                }
+                return watcher;
+            },
+            () => {
+                if (failPoll) throw new Win32Exception();
+                return alive ? new[] { new UacMonitor.ConsentProcessInfo {
+                    Pid = 7788, Session = 2, StartTimeUtc = startedAt,
+                } } : new UacMonitor.ConsentProcessInfo[0];
+            },
+            Timeout.InfiniteTimeSpan, () => elapsed))
+        {
+            monitor.PollAndMaintain();
+            Check(startEntered.Wait(TimeSpan.FromSeconds(3)), "subscription started on a separate worker");
+            var serializer = new JavaScriptSerializer();
+            Func<System.Collections.ArrayList> journal = () =>
+                (System.Collections.ArrayList)serializer.Deserialize<Dictionary<string, object>>(monitor.Snapshot())["events"];
+            Check(journal().Count == 1, "process poll reports while WMI Start is blocked");
+            finishStart.Set();
+            Check(SpinWait.SpinUntil(() => { lock (watchers) return watchers.Count == 2 && watchers[0].Disposed; }, 3000),
+                "both watchers from cancelled startup are disposed");
+            Check(!monitor.WatchersHealthy, "Stopped during Start cannot be overwritten");
+            monitor.PollAndMaintain();
+            Check(Volatile.Read(ref attempt) == 1, "failed starts respect the cooldown");
+            Check(journal().Count == 1, "repeated polls do not duplicate an alert");
+
+            elapsed += UacMonitor.WatcherRetryInterval;
+            Check(SpinWait.SpinUntil(() => {
+                monitor.PollAndMaintain();
+                lock (watchers) return watchers.Count == 4 && watchers[2].Disposed;
+            }, 3000), "startup exceptions dispose both watchers");
+            Check(!monitor.WatchersHealthy, "startup exception leaves trace unhealthy");
+
+            elapsed += UacMonitor.WatcherRetryInterval;
+            Check(SpinWait.SpinUntil(() => {
+                monitor.PollAndMaintain();
+                return monitor.WatchersHealthy;
+            }, 3000), "maintenance recovers the subscriptions");
+            watchers[1].OnStopped("stale callback");
+            Check(monitor.WatchersHealthy, "a stale callback cannot invalidate the current pair");
+            watchers[5].OnStopped("CallCancelled");
+            Check(!monitor.WatchersHealthy, "an active watcher cancellation triggers recovery");
+            elapsed += UacMonitor.WatcherRetryInterval;
+            Check(SpinWait.SpinUntil(() => {
+                monitor.PollAndMaintain();
+                return monitor.WatchersHealthy;
+            }, 3000), "maintenance recovers after active watcher cancellation");
+
+            failPoll = true;
+            monitor.PollAndMaintain();
+            Check(warnings.ToArray().Any(message => message.Contains("Could not poll")), "poll exceptions are contained");
+            failPoll = false;
+            alive = false;
+            monitor.PollAndMaintain();
+            Check(journal().Count == 2, "the closed prompt produces exactly one stop");
+            monitor.Dispose();
+            monitor.PollAndMaintain();
+            Check(watchers[6].Disposed && watchers[7].Disposed && !monitor.WatchersHealthy, "dispose retires the last pair");
+        }
+    }
+
+    private static void ConsentWindowSelectionRespectsDesktopIsolation()
+    {
+        IntPtr backdrop = new IntPtr(0x100);
+        IntPtr dialog = new IntPtr(0x200);
+        IntPtr otherApp = new IntPtr(0x300);
+
+        // On Default (allowDesktopFallback = false), never read or click a non-foreground consent window.
+        var defaultBlocked = UacPrompt.OrderConsentWindowCandidates(otherApp, 999, true, 500, new[] { dialog }, false);
+        Check(defaultBlocked.Length == 0, "Default desktop rejects non-foreground consent window");
+        var defaultZero = UacPrompt.OrderConsentWindowCandidates(IntPtr.Zero, 0, false, 500, new[] { dialog }, false);
+        Check(defaultZero.Length == 0, "Default desktop rejects zero foreground");
+        var defaultFg = UacPrompt.OrderConsentWindowCandidates(dialog, 500, true, 500, new[] { dialog }, false);
+        Check(defaultFg.Length == 1 && defaultFg[0] == dialog, "Default desktop accepts foreground consent window");
+
+        // On Winlogon (allowDesktopFallback = true), falls back to owned visible windows when backdrop or null holds foreground.
+        var winlogonZero = UacPrompt.OrderConsentWindowCandidates(IntPtr.Zero, 0, false, 500, new[] { backdrop, dialog }, true);
+        Check(winlogonZero.Length == 2 && winlogonZero[0] == backdrop && winlogonZero[1] == dialog,
+            "Winlogon falls back when foreground is zero");
+        var winlogonBackdrop = UacPrompt.OrderConsentWindowCandidates(backdrop, 500, true, 500, new[] { backdrop, dialog }, true);
+        Check(winlogonBackdrop.Length == 2 && winlogonBackdrop[0] == backdrop && winlogonBackdrop[1] == dialog,
+            "Winlogon deduplicates foreground backdrop and keeps dialog candidate");
+    }
+
+    private static void InputLogBudgetAndMonitorCoordinates()
+    {
+        var budget = new DesktopHost.InputLogBudget();
+        for (int i = 0; i < DesktopHost.InputLogBudget.MaxDefaultSuccessLogs; i++)
+            Check(budget.TryAcquireSuccess("Default"), "Default click log #" + (i + 1));
+        Check(!budget.TryAcquireSuccess("Default"), "Default click logs capped at 12");
+
+        // Exhausting Default logs must NEVER silence Winlogon logs or failure logs.
+        for (int i = 0; i < DesktopHost.InputLogBudget.MaxSecureSuccessLogs; i++)
+            Check(budget.TryAcquireSuccess("Winlogon"), "Winlogon click log #" + (i + 1) + " still recorded");
+        Check(!budget.TryAcquireSuccess("Winlogon"), "Winlogon click logs capped independently");
+
+        for (int i = 0; i < DesktopHost.InputLogBudget.MaxFailureLogs; i++)
+            Check(budget.TryAcquireFailure("Default"), "Failure log #" + (i + 1) + " still recorded after Default/Winlogon caps");
+        Check(!budget.TryAcquireFailure("Default"), "Failure logs capped at 24");
+        Check(budget.TryAcquireFailure("Winlogon"), "Default failures cannot mask Winlogon failures");
+
+        var displays = new[] {
+            new DesktopHost.Native.Display { Bounds = new Rectangle(0, 0, 1920, 1080), Primary = true },
+            new DesktopHost.Native.Display { Bounds = new Rectangle(-2560, -360, 2560, 1440) },
+        };
+        Rectangle area;
+        Check(DesktopHost.Native.TryGetMonitorBounds(displays, -1, out area) &&
+            area == new Rectangle(-2560, -360, 4480, 1440), "virtual desktop spans negative monitor offsets");
+        Check(DesktopHost.Native.TryGetMonitorBounds(displays, 1, out area) &&
+            area == displays[1].Bounds, "monitor index uses the enumerated physical bounds");
+        Check(!DesktopHost.Native.TryGetMonitorBounds(displays, 2, out area), "unknown monitor rejected");
+        Check(!DesktopHost.Native.TryGetMonitorBounds(new DesktopHost.Native.Display[0], -1, out area), "empty layout rejected");
+    }
+
+    private static void DefaultTextPreservesUnicode()
+    {
+        const string text = "Aa\u0663\uD83D\uDE00";
+        var inputs = DesktopHost.Native.BuildTextInput(text, false);
+        Check(inputs.Length == text.Length * 2, "one down and one up per Unicode code unit");
+        for (int i = 0; i < text.Length; i++)
+        {
+            var down = inputs[i * 2].value.keyboard;
+            var up = inputs[i * 2 + 1].value.keyboard;
+            Check(down.key == 0 && down.scan == text[i] && down.flags == 4, "Unicode down preserves its unit and order");
+            Check(up.key == 0 && up.scan == text[i] && up.flags == 6, "matching Unicode key up");
+        }
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateDesktop(string name, IntPtr device, IntPtr devmode, int flags, uint access, IntPtr attrs);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetThreadDesktop(IntPtr desktop);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool CloseDesktop(IntPtr desktop);
+
+    private static void MonitorBoundsResolutionNeverBlocksSetThreadDesktop()
+    {
+        IntPtr tempDesktop = IntPtr.Zero;
+        int creationError = 0;
+        // CreateDesktop assigns its caller to the new desktop. Use a different thread for the actual switch.
+        var creator = new Thread(() => {
+            tempDesktop = CreateDesktop("ps_decision_" + Guid.NewGuid().ToString("N"),
+                IntPtr.Zero, IntPtr.Zero, 0, 0x01FF, IntPtr.Zero);
+            if (tempDesktop == IntPtr.Zero) creationError = Marshal.GetLastWin32Error();
+        });
+        creator.Start();
+        creator.Join();
+        if (tempDesktop == IntPtr.Zero)
+        {
+            Console.WriteLine("Win32 monitor switch probe unavailable (CreateDesktop error " + creationError + ").");
+            return;
+        }
+        int switchError = 0;
+        Exception failure = null;
+        try
+        {
+            var worker = new Thread(() => {
+                try
+                {
+                    Rectangle rect;
+                    DesktopHost.Native.TryGetMonitorBounds(-1, out rect);
+                    DesktopHost.Native.TryGetMonitorBounds(0, out rect);
+                    if (!SetThreadDesktop(tempDesktop)) switchError = Marshal.GetLastWin32Error();
+                }
+                catch (Exception error) { failure = error; }
+            });
+            worker.SetApartmentState(ApartmentState.MTA);
+            worker.Start();
+            worker.Join();
+            Check(switchError == 0, "monitor enumeration blocked SetThreadDesktop (Win32 " + switchError + ")");
+            if (failure != null) throw failure;
+            Console.WriteLine("Win32 monitor switch probe passed.");
+        }
+        finally { CloseDesktop(tempDesktop); }
     }
 
     private static void Check(bool condition, string what)
