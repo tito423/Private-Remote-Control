@@ -53,17 +53,34 @@ internal sealed class UacMonitor : IDisposable
         catch (UnauthorizedAccessException) { logWarning("The UAC process trace is unavailable."); }
     }
 
+    internal static bool TryReadUInt32(object raw, out uint value)
+    {
+        value = 0;
+        if (raw == null) return false;
+        if (raw is uint) { value = (uint)raw; return true; }
+        if (raw is int && (int)raw >= 0) { value = (uint)(int)raw; return true; }
+        if (raw is ulong && (ulong)raw <= UInt32.MaxValue) { value = (uint)(ulong)raw; return true; }
+        if (raw is long && (long)raw >= 0 && (long)raw <= UInt32.MaxValue) { value = (uint)(long)raw; return true; }
+        return false;
+    }
+
     private void OnStarted(object sender, EventArrivedEventArgs args)
     {
+        if (args == null || args.NewEvent == null) return;
         using (var item = args.NewEvent)
         {
             try
             {
                 var sid = item["Sid"] as byte[];
                 if (sid == null || !SystemSid.Equals(new SecurityIdentifier(sid, 0))) return;
-                uint session = (uint)item["SessionID"];
+                uint session;
+                uint pid;
+                if (!TryReadUInt32(item["SessionID"], out session) || !TryReadUInt32(item["ProcessID"], out pid))
+                {
+                    logWarning("Ignored a UAC process trace with missing session or process id.");
+                    return;
+                }
                 if (!isOwnerConsole(session)) return;
-                uint pid = (uint)item["ProcessID"];
                 lock (gate) Begin(pid, session, TraceTime(item));
             }
             catch (ArgumentException) { logWarning("Ignored an invalid UAC process trace."); }
@@ -73,6 +90,7 @@ internal sealed class UacMonitor : IDisposable
 
     private static long TraceTime(ManagementBaseObject item)
     {
+        if (item == null) return Milliseconds(DateTime.UtcNow);
         var created = item["TIME_CREATED"];
         if (created is ulong && (ulong)created <= Int64.MaxValue)
         {
@@ -138,7 +156,7 @@ internal sealed class UacMonitor : IDisposable
                     return image;
                 }
             }
-            catch (Exception error) { problem = error.GetType().Name; }
+            catch (Exception error) { problem = SessionService.FormatFailure("capture failed", error); }
             if (attempt == 1) logWarning("No UAC prompt snapshot yet, retrying: " + problem + ".");
             await Task.Delay(pause).ConfigureAwait(false);
             pause = TimeSpan.FromTicks(Math.Min(pause.Ticks * 2, SlowestRetry.Ticks));
@@ -148,21 +166,42 @@ internal sealed class UacMonitor : IDisposable
 
     private void OnStopped(object sender, EventArrivedEventArgs args)
     {
+        if (args == null || args.NewEvent == null) return;
         using (var item = args.NewEvent)
         {
             try
             {
-                uint pid = (uint)item["ProcessID"];
-                uint session = (uint)item["SessionID"];
+                uint pid;
+                uint session;
+                if (!TryReadUInt32(item["ProcessID"], out pid) || !TryReadUInt32(item["SessionID"], out session))
+                {
+                    logWarning("Ignored a UAC stop trace with missing session or process id.");
+                    return;
+                }
                 lock (gate)
                 {
                     LivePrompt live;
-                    if (!disposed && active.TryGetValue(pid, out live) && live.Event.session == session &&
+                    if (!disposed && active.TryGetValue(pid, out live) && live != null && live.Event != null &&
+                        live.Event.session == session &&
                         TraceTime(item) >= Milliseconds(DateTime.FromFileTimeUtc(live.Created)))
                         Complete(pid, live.Event, TraceTime(item));
                 }
             }
             catch (ManagementException) { logWarning("Could not read a UAC process trace."); }
+        }
+    }
+
+    internal void ClearSession(uint sessionId)
+    {
+        lock (gate)
+        {
+            if (disposed) return;
+            long now = Milliseconds(DateTime.UtcNow);
+            foreach (var item in active.ToArray())
+            {
+                if (item.Value != null && item.Value.Event != null && item.Value.Event.session == sessionId)
+                    Complete(item.Key, item.Value.Event, now);
+            }
         }
     }
 
@@ -184,13 +223,14 @@ internal sealed class UacMonitor : IDisposable
         {
             foreach (var item in active.ToArray())
             {
-                if (!IsOpen(item.Key, item.Value))
+                if (item.Value != null && item.Value.Event != null && !IsOpen(item.Key, item.Value))
                     Complete(item.Key, item.Value.Event, Milliseconds(DateTime.UtcNow));
             }
             // Recover an already-open prompt or a missed trace. The token and system path
             // prevent a user's unrelated executable named consent.exe from raising alerts.
             foreach (var process in Process.GetProcessesByName("consent"))
             {
+                if (process == null) continue;
                 using (process)
                 {
                     try
@@ -205,8 +245,10 @@ internal sealed class UacMonitor : IDisposable
             }
             // Only the current visible prompt has a screenshot. Journal entries carry metadata only.
             // A locked laptop still announces its prompts, without their picture or buttons.
-            bool locked = active.Values.Any(live => !isUnlocked(live.Event.session));
-            var visible = locked ? null : active.Values.OrderByDescending(live => live.Event.seq).FirstOrDefault(live => live.Image != null);
+            bool locked = active.Values.Any(live => live != null && live.Event != null && !isUnlocked(live.Event.session));
+            var visible = locked ? null : active.Values
+                .Where(live => live != null && live.Event != null && live.Image != null)
+                .OrderByDescending(live => live.Event.seq).FirstOrDefault();
             var image = visible == null ? null : new {
                 id = visible.Event.id, jpeg = visible.Image.jpeg, program = visible.Image.program, publisher = visible.Image.publisher,
             };
@@ -216,16 +258,18 @@ internal sealed class UacMonitor : IDisposable
 
     private bool IsOpen(uint pid, LivePrompt live)
     {
-        return isOwnerConsole(live.Event.session) && UacPrompt.ProcessCreation(pid, live.Event.session) == live.Created;
+        return live != null && live.Event != null &&
+            isOwnerConsole(live.Event.session) && UacPrompt.ProcessCreation(pid, live.Event.session) == live.Created;
     }
 
     internal byte BeginAnswer(string id, out uint pid, out uint session, out long created, out long window)
     {
         pid = session = 0;
         created = window = 0;
+        if (id == null) return 2;
         lock (gate)
         {
-            var match = active.FirstOrDefault(item => item.Value.Event.id == id);
+            var match = active.FirstOrDefault(item => item.Value != null && item.Value.Event != null && item.Value.Event.id == id);
             if (match.Value == null || !IsOpen(match.Key, match.Value) || match.Value.AnswerStarted) return 2;
             if (match.Value.Image == null || !isUnlocked(match.Value.Event.session)) return 0;
             match.Value.AnswerStarted = true;
@@ -244,8 +288,8 @@ internal sealed class UacMonitor : IDisposable
             disposed = true;
             active.Clear();
         }
-        started.Dispose();
-        stopped.Dispose();
+        if (started != null) started.Dispose();
+        if (stopped != null) stopped.Dispose();
     }
 
     private sealed class PromptEvent

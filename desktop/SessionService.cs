@@ -1,6 +1,7 @@
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
@@ -9,6 +10,7 @@ using System.Security.Cryptography;
 using System.Security.Principal;
 using System.ServiceProcess;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -17,7 +19,17 @@ using Microsoft.Win32.SafeHandles;
 internal sealed class SessionService : ServiceBase
 {
     internal const string Name = "PrivateRemoteControlSessionHost";
+    internal const uint NoActiveConsoleSession = UInt32.MaxValue;
+    // Windows EventLog.WriteEntry rejects entries over ~31,839 chars; cap well below
+    // that so full stack traces and inner exceptions fit without failing or bloating logs.
+    internal const int MaxEventLogChars = 8000;
+    private const string TruncatedSuffix = "\n... (truncated)";
     private const string RelayPrefix = Name + "-";
+    private static readonly Regex LongHexSecretPattern = new Regex(@"\b[0-9a-fA-F]{64,}\b", RegexOptions.Compiled);
+    private static readonly Regex KeyValueSecretPattern = new Regex(
+        @"(?i)\b(authorization|bearer|token|secret|password|pass|x-admin-secret|x-auth-signature|x-desktop-key)\s*[:=]\s*([^\s,;]+)",
+        RegexOptions.Compiled);
+    private static readonly Regex BearerSecretPattern = new Regex(@"(?i)\bbearer\s+([^\s,;]+)", RegexOptions.Compiled);
     private static readonly SecurityIdentifier SystemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
     private static readonly SecurityIdentifier AdministratorsSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
     private static readonly string InstallDirectory =
@@ -40,6 +52,7 @@ internal sealed class SessionService : ServiceBase
         this.owner = owner;
         ServiceName = Name;
         CanStop = true;
+        CanHandleSessionChangeEvent = true;
     }
 
     internal static int Run(string ownerSid)
@@ -61,20 +74,70 @@ internal sealed class SessionService : ServiceBase
 
     internal static bool IsSystemProcess(Process process)
     {
-        SafeFileHandle token;
-        if (!OpenProcessToken(process.Handle, 8, out token))
+        if (process == null) return false;
+        SafeFileHandle token = null;
+        try
         {
-            if (token != null) token.Dispose();
-            return false;
+            if (!OpenProcessToken(process.Handle, 8, out token) || !IsValidHandle(token))
+            {
+                if (token != null) token.Dispose();
+                return false;
+            }
+            using (token)
+            using (var identity = new WindowsIdentity(token.DangerousGetHandle()))
+                return identity.IsSystem;
         }
-        using (token)
-        using (var identity = new WindowsIdentity(token.DangerousGetHandle()))
-            return identity.IsSystem;
+        catch (ArgumentException) { if (token != null) token.Dispose(); return false; }
+        catch (InvalidOperationException) { if (token != null) token.Dispose(); return false; }
+        catch (Win32Exception) { if (token != null) token.Dispose(); return false; }
+    }
+
+    internal static bool CanUseProcessMainModule(Process process, out string fileName)
+    {
+        fileName = null;
+        if (process == null) return false;
+        try
+        {
+            if (process.HasExited) return false;
+            ProcessModule module = process.MainModule;
+            if (module == null || String.IsNullOrEmpty(module.FileName)) return false;
+            fileName = module.FileName;
+            return true;
+        }
+        catch (InvalidOperationException) { return false; }
+        catch (Win32Exception) { return false; }
+    }
+
+    internal static bool IsValidConsoleSession(uint session)
+    {
+        return session != NoActiveConsoleSession && session != 0;
+    }
+
+    internal static string FormatSessionId(uint session)
+    {
+        return session == NoActiveConsoleSession
+            ? "none (0xFFFFFFFF)"
+            : session.ToString(CultureInfo.InvariantCulture);
+    }
+
+    internal static bool ShouldClearSessionPrompts(SessionChangeReason reason)
+    {
+        return reason == SessionChangeReason.SessionLogoff ||
+            reason == SessionChangeReason.ConsoleDisconnect;
+    }
+
+    internal static bool IsValidHandle(SafeFileHandle handle)
+    {
+        return handle != null && !handle.IsInvalid && !handle.IsClosed;
     }
 
     private static string CurrentExecutable()
     {
-        using (var current = Process.GetCurrentProcess()) return current.MainModule.FileName;
+        using (var current = Process.GetCurrentProcess())
+        {
+            string fileName;
+            return CanUseProcessMainModule(current, out fileName) ? fileName : null;
+        }
     }
 
     protected override void OnStart(string[] args)
@@ -95,19 +158,45 @@ internal sealed class SessionService : ServiceBase
         {
             if (uacMonitor != null) uacMonitor.Dispose();
             if (alertListener != null) alertListener.Dispose();
-            listener.Dispose();
+            if (listener != null) listener.Dispose();
             throw;
+        }
+    }
+
+    protected override void OnSessionChange(SessionChangeDescription changeDescription)
+    {
+        try
+        {
+            uint sessionId = unchecked((uint)changeDescription.SessionId);
+            SessionChangeReason reason = changeDescription.Reason;
+            Log("Session change: " + reason + " (session=" + FormatSessionId(sessionId) + ").",
+                EventLogEntryType.Information);
+            if (ShouldClearSessionPrompts(reason) && uacMonitor != null)
+                uacMonitor.ClearSession(sessionId);
+        }
+        catch (Exception error)
+        {
+            LogThrottled(FormatFailure("Session change handler failed", error, secret));
         }
     }
 
     protected override void OnStop()
     {
         stopping.Cancel(); // also cancels an active relay and closes its job
-        try { Task.WaitAll(new[] { listening, listeningForAlerts }, TimeSpan.FromSeconds(4)); } catch (AggregateException) { }
-        alertListener.Dispose();
-        listener.Dispose();
-        uacMonitor.Dispose();
-        File.Delete(SecretPath);
+        var waitList = new System.Collections.Generic.List<Task>(2);
+        if (listening != null) waitList.Add(listening);
+        if (listeningForAlerts != null) waitList.Add(listeningForAlerts);
+        if (waitList.Count > 0)
+        {
+            try { Task.WaitAll(waitList.ToArray(), TimeSpan.FromSeconds(4)); }
+            catch (AggregateException) { }
+        }
+        if (alertListener != null) alertListener.Dispose();
+        if (listener != null) listener.Dispose();
+        if (uacMonitor != null) uacMonitor.Dispose();
+        try { File.Delete(SecretPath); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     private void WriteSecret()
@@ -122,7 +211,8 @@ internal sealed class SessionService : ServiceBase
         foreach (FileSystemAccessRule rule in rules)
         {
             var sid = rule.IdentityReference;
-            var expected = sid.Equals(owner) ? FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize :
+            var expected = sid == null ? 0 :
+                sid.Equals(owner) ? FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize :
                 sid.Equals(SystemSid) || sid.Equals(AdministratorsSid) ? FileSystemRights.FullControl : 0;
             if (expected == 0 || rule.FileSystemRights != expected || rule.AccessControlType != AccessControlType.Allow)
                 throw new InvalidOperationException("Invalid session secret directory ACL");
@@ -145,6 +235,7 @@ internal sealed class SessionService : ServiceBase
 
     private async Task Listen(NamedPipeServerStream pipe, Func<NamedPipeServerStream, Task> serve)
     {
+        if (pipe == null || serve == null) return;
         while (!stopping.IsCancellationRequested)
         {
             bool failed = false;
@@ -157,9 +248,7 @@ internal sealed class SessionService : ServiceBase
             {
                 if (!stopping.IsCancellationRequested)
                 {
-                    var native = error as Win32Exception;
-                    LogThrottled("Session helper failed: " + error.GetType().Name +
-                        (native == null ? "" : " (Win32 " + native.NativeErrorCode + ")"));
+                    LogThrottled(FormatFailure("Session helper failed", error, secret));
                     failed = true;
                 }
             }
@@ -170,7 +259,7 @@ internal sealed class SessionService : ServiceBase
                 if (!stopping.IsCancellationRequested)
                 {
                     try { pipe.Disconnect(); }
-                    catch (InvalidOperationException) { }
+                    catch (InvalidOperationException) { } // also covers ObjectDisposedException
                     catch (IOException) { }
                 }
             }
@@ -201,8 +290,9 @@ internal sealed class SessionService : ServiceBase
 
     private async Task Serve(NamedPipeServerStream client)
     {
+        if (client == null) return;
         using (var startup = CancellationTokenSource.CreateLinkedTokenSource(stopping.Token))
-        using (startup.Token.Register(() => CancelIoEx(client.SafePipeHandle, IntPtr.Zero)))
+        using (startup.Token.Register(() => CancelPipeIo(client)))
         {
             startup.CancelAfter(2800);
             string header = await AuthenticatePipe(client, startup.Token).ConfigureAwait(false);
@@ -214,12 +304,27 @@ internal sealed class SessionService : ServiceBase
             }
 
             uint session = WTSGetActiveConsoleSessionId();
-            int consoleState = ConsoleState(session);
-            ConsoleUser consoleUser = session == UInt32.MaxValue || session == 0 ? ConsoleUser.Unknown : GetConsoleUser(session);
-            RelayMode mode = SelectRelayMode(consoleState, consoleUser, request.FullDesktop);
-            if (mode == RelayMode.Refused)
+            if (!IsValidConsoleSession(session))
             {
-                LogThrottled("Desktop session refused: console state=" + consoleState + ", user=" + consoleUser + ".");
+                LogThrottled("Desktop session refused: invalid console session " + FormatSessionId(session) + ".");
+                await WriteResponse(client, new byte[] { 3 }, startup.Token).ConfigureAwait(false);
+                return;
+            }
+            int consoleState = ConsoleState(session);
+            ConsoleUser consoleUser = GetConsoleUser(session);
+            RelayMode mode;
+            string refusalReason;
+            if (!ShouldAllowRelayStart(session, consoleState, consoleUser, request.FullDesktop, out mode, out refusalReason))
+            {
+                LogThrottled("Desktop session refused: " + refusalReason + ".");
+                await WriteResponse(client, new byte[] { 3 }, startup.Token).ConfigureAwait(false);
+                return;
+            }
+            // Re-check before spawning so a sign-out race never launches a helper into 0xFFFFFFFF.
+            if (WTSGetActiveConsoleSessionId() != session)
+            {
+                LogThrottled("Desktop session refused: active console changed during startup (session=" +
+                    FormatSessionId(session) + ").");
                 await WriteResponse(client, new byte[] { 3 }, startup.Token).ConfigureAwait(false);
                 return;
             }
@@ -238,7 +343,7 @@ internal sealed class SessionService : ServiceBase
                     (byte)(request.ExternalStopBar ? 1 : 0), (byte)mode };
                 await helper.WriteAsync(options, 0, options.Length, startup.Token).ConfigureAwait(false);
                 var ready = new byte[1];
-                using (startup.Token.Register(() => CancelIoEx(helper.SafePipeHandle, IntPtr.Zero)))
+                using (startup.Token.Register(() => CancelPipeIo(helper)))
                 {
                     if (!await ReadExactly(helper, ready, startup.Token).ConfigureAwait(false))
                     {
@@ -260,8 +365,8 @@ internal sealed class SessionService : ServiceBase
                 try
                 {
                     using (var relay = CancellationTokenSource.CreateLinkedTokenSource(stopping.Token))
-                    using (relay.Token.Register(() => CancelIoEx(client.SafePipeHandle, IntPtr.Zero)))
-                    using (relay.Token.Register(() => CancelIoEx(helper.SafePipeHandle, IntPtr.Zero)))
+                    using (relay.Token.Register(() => CancelPipeIo(client)))
+                    using (relay.Token.Register(() => CancelPipeIo(helper)))
                     {
                         Task input = client.CopyToAsync(helper, 4096, relay.Token);
                         Task output = helper.CopyToAsync(client, 65536, relay.Token);
@@ -270,6 +375,7 @@ internal sealed class SessionService : ServiceBase
                         relay.Cancel();
                         try { await Task.WhenAll(input, output).ConfigureAwait(false); }
                         catch (IOException) { }
+                        catch (ObjectDisposedException) { }
                         catch (OperationCanceledException) { }
                     }
                 }
@@ -283,15 +389,22 @@ internal sealed class SessionService : ServiceBase
 
     private async Task ServeAlerts(NamedPipeServerStream client)
     {
+        if (client == null) return;
         using (var request = CancellationTokenSource.CreateLinkedTokenSource(stopping.Token))
-        using (request.Token.Register(() => CancelIoEx(client.SafePipeHandle, IntPtr.Zero)))
+        using (request.Token.Register(() => CancelPipeIo(client)))
         {
             request.CancelAfter(4200);
             string header = await AuthenticatePipe(client, request.Token).ConfigureAwait(false);
             if (header == null) return;
+            UacMonitor monitor = uacMonitor;
             if (Request.MatchesSecret(header, secret))
             {
-                var snapshot = Encoding.UTF8.GetBytes(uacMonitor.Snapshot());
+                if (monitor == null)
+                {
+                    LogThrottled("UAC alert snapshot skipped: monitor unavailable.");
+                    return;
+                }
+                var snapshot = Encoding.UTF8.GetBytes(monitor.Snapshot());
                 await WriteResponse(client, WithLength(snapshot), request.Token).ConfigureAwait(false);
                 return;
             }
@@ -304,15 +417,22 @@ internal sealed class SessionService : ServiceBase
             byte result = 0;
             try
             {
-                uint pid, session;
-                long created, window;
-                result = uacMonitor.BeginAnswer(id, out pid, out session, out created, out window);
-                if (result == 1)
+                if (monitor == null)
                 {
-                    result = 0;
-                    var payload = await RunUacHelper("uac-answer", answer, pid, session, created, window,
-                        request.Token).ConfigureAwait(false);
-                    if (payload.Length == 1 && payload[0] <= 2) result = payload[0];
+                    LogThrottled("UAC answer skipped: monitor unavailable.");
+                }
+                else
+                {
+                    uint pid, session;
+                    long created, window;
+                    result = monitor.BeginAnswer(id, out pid, out session, out created, out window);
+                    if (result == 1)
+                    {
+                        result = 0;
+                        var payload = await RunUacHelper("uac-answer", answer, pid, session, created, window,
+                            request.Token).ConfigureAwait(false);
+                        if (payload != null && payload.Length == 1 && payload[0] <= 2) result = payload[0];
+                    }
                 }
             }
             catch (Win32Exception) { }
@@ -330,6 +450,7 @@ internal sealed class SessionService : ServiceBase
     internal static bool TryParseUacAnswer(string line, byte[] secret, out string id, out string answer)
     {
         id = answer = null;
+        if (line == null || secret == null) return false;
         var parts = line.Split(' ');
         if (parts.Length != 4 || parts[1] != "answer" || !Request.MatchesSecret(parts[0], secret) ||
             parts[2].Length != 32 || !IsLowerHex(parts[2]) || (parts[3] != "yes" && parts[3] != "no")) return false;
@@ -341,11 +462,24 @@ internal sealed class SessionService : ServiceBase
     private async Task<UacPrompt.Snapshot> CaptureUac(uint pid, uint session, long created, bool mayOpen)
     {
         var payload = await RunUacHelper(mayOpen ? "uac-open" : "uac-snap", null, pid, session, created, 0, stopping.Token).ConfigureAwait(false);
-        return payload.Length == 0 ? null : new JavaScriptSerializer().Deserialize<UacPrompt.Snapshot>(Encoding.UTF8.GetString(payload));
+        return payload == null || payload.Length == 0 ? null : new JavaScriptSerializer().Deserialize<UacPrompt.Snapshot>(Encoding.UTF8.GetString(payload));
+    }
+
+    private static void CancelPipeIo(PipeStream pipe)
+    {
+        if (pipe == null) return;
+        try
+        {
+            SafePipeHandle handle = pipe.SafePipeHandle;
+            if (handle != null && !handle.IsInvalid && !handle.IsClosed)
+                CancelIoEx(handle, IntPtr.Zero);
+        }
+        catch (ObjectDisposedException) { }
     }
 
     private static async Task ConnectHelper(NamedPipeClientStream helper, uint pid, CancellationToken cancel)
     {
+        if (helper == null) throw new ArgumentNullException("helper");
         // Short attempts give cancellation a chance even during process startup.
         while (!helper.IsConnected)
         {
@@ -354,14 +488,21 @@ internal sealed class SessionService : ServiceBase
             catch (System.TimeoutException) { }
             if (!helper.IsConnected) await Task.Delay(20, cancel).ConfigureAwait(false);
         }
+        SafePipeHandle handle = helper.SafePipeHandle;
         uint server;
-        if (!GetNamedPipeServerProcessId(helper.SafePipeHandle, out server) || server != pid)
+        if (handle == null || handle.IsInvalid || handle.IsClosed ||
+            !GetNamedPipeServerProcessId(handle, out server) || server != pid)
             throw new InvalidOperationException("Unexpected helper pipe server");
     }
 
-    private static async Task<byte[]> RunUacHelper(string mode, string answer, uint pid, uint session, long created,
+    private async Task<byte[]> RunUacHelper(string mode, string answer, uint pid, uint session, long created,
         long window, CancellationToken cancel)
     {
+        if (!IsValidConsoleSession(session))
+        {
+            LogThrottled("UAC helper skipped: invalid console session " + FormatSessionId(session) + ".");
+            return new byte[0];
+        }
         using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancel))
         {
             deadline.CancelAfter(2800);
@@ -372,7 +513,7 @@ internal sealed class SessionService : ServiceBase
                 PipeOptions.Asynchronous, TokenImpersonationLevel.Anonymous))
             {
                 await ConnectHelper(helper, helperPid, deadline.Token).ConfigureAwait(false);
-                using (deadline.Token.Register(() => CancelIoEx(helper.SafePipeHandle, IntPtr.Zero)))
+                using (deadline.Token.Register(() => CancelPipeIo(helper)))
                 {
                     var options = new byte[20];
                     Buffer.BlockCopy(BitConverter.GetBytes(pid), 0, options, 0, 4);
@@ -400,6 +541,7 @@ internal sealed class SessionService : ServiceBase
 
     private async Task<string> AuthenticatePipe(NamedPipeServerStream client, CancellationToken cancel)
     {
+        if (client == null || secret == null) return null;
         // Prove the fixed pipe's identity before the client reveals the per-service secret.
         var nonce = new byte[32];
         if (!await ReadExactly(client, nonce, cancel).ConfigureAwait(false)) return null;
@@ -411,6 +553,7 @@ internal sealed class SessionService : ServiceBase
 
     private static async Task WriteResponse(NamedPipeServerStream client, byte[] bytes, CancellationToken cancel)
     {
+        if (client == null || bytes == null) return;
         await client.WriteAsync(bytes, 0, bytes.Length, cancel).ConfigureAwait(false);
         // Disconnect discards unread bytes. The client closes after reading the response.
         await client.ReadAsync(new byte[1], 0, 1, cancel).ConfigureAwait(false);
@@ -418,6 +561,7 @@ internal sealed class SessionService : ServiceBase
 
     private static async Task<string> ReadHeader(Stream stream, CancellationToken cancel)
     {
+        if (stream == null) return null;
         var bytes = new byte[128];
         var one = new byte[1];
         for (int length = 0; length < bytes.Length; length++)
@@ -431,6 +575,7 @@ internal sealed class SessionService : ServiceBase
 
     private static async Task<bool> ReadExactly(Stream stream, byte[] bytes, CancellationToken cancel)
     {
+        if (stream == null || bytes == null) return false;
         for (int offset = 0; offset < bytes.Length; )
         {
             int count = await stream.ReadAsync(bytes, offset, bytes.Length - offset, cancel).ConfigureAwait(false);
@@ -440,9 +585,54 @@ internal sealed class SessionService : ServiceBase
         return true;
     }
 
+    internal static string FormatFailure(string prefix, Exception error, byte[] secret = null, int maxLength = MaxEventLogChars)
+    {
+        string label = String.IsNullOrWhiteSpace(prefix) ? "Failure" : prefix;
+        string header = label;
+        string body;
+        if (error == null)
+        {
+            body = "(null exception)";
+        }
+        else
+        {
+            var native = error as Win32Exception;
+            if (native != null) header = label + " (Win32 " + native.NativeErrorCode + ")";
+            try { body = error.ToString(); }
+            catch (Exception) { body = error.GetType().Name; }
+        }
+        string redacted = RedactSecrets(header + ": " + body, secret);
+        return TrimForEventLog(redacted, maxLength);
+    }
+
+    private static string RedactSecrets(string message, byte[] secret)
+    {
+        if (String.IsNullOrEmpty(message)) return "";
+        string result = message;
+        if (secret != null && secret.Length > 0)
+        {
+            string lower = Hex(secret);
+            result = Regex.Replace(result, Regex.Escape(lower), "[REDACTED]", RegexOptions.IgnoreCase);
+        }
+        result = LongHexSecretPattern.Replace(result, "[REDACTED]");
+        result = KeyValueSecretPattern.Replace(result, "$1=[REDACTED]");
+        result = BearerSecretPattern.Replace(result, "Bearer [REDACTED]");
+        return result;
+    }
+
+    internal static string TrimForEventLog(string message, int maxLength)
+    {
+        if (message == null) return "";
+        int limit = maxLength > 0 ? maxLength : MaxEventLogChars;
+        if (message.Length <= limit) return message;
+        if (limit <= TruncatedSuffix.Length) return message.Substring(0, limit);
+        return message.Substring(0, limit - TruncatedSuffix.Length) + TruncatedSuffix;
+    }
+
     private void Log(string message, EventLogEntryType type)
     {
-        try { EventLog.WriteEntry(Name, message, type); }
+        try { EventLog.WriteEntry(Name, TrimForEventLog(message, MaxEventLogChars), type); }
+        catch (ArgumentException) { }
         catch (Win32Exception) { }
         catch (InvalidOperationException) { }
         catch (System.Security.SecurityException) { }
@@ -465,7 +655,7 @@ internal sealed class SessionService : ServiceBase
     // Diagnostics from the SYSTEM helper (no user content, no input data).
     internal static void HelperLog(string message)
     {
-        try { EventLog.WriteEntry(Name, message, EventLogEntryType.Warning); }
+        try { EventLog.WriteEntry(Name, TrimForEventLog(message, MaxEventLogChars), EventLogEntryType.Warning); }
         catch (Exception) { }
     }
 
@@ -488,8 +678,15 @@ internal sealed class SessionService : ServiceBase
             // OLE window, so SetThreadDesktop on it fails with ERROR_BUSY (170).
             int code = 4;
             var worker = new Thread(() => {
-                code = DesktopHost.RunLockScreen(pipe, options[0] - 1, options[1], options[2] == 1, options[3] == 1,
-                    (RelayMode)options[5]);
+                try
+                {
+                    code = DesktopHost.RunLockScreen(pipe, options[0] - 1, options[1], options[2] == 1, options[3] == 1,
+                        (RelayMode)options[5]);
+                }
+                catch (Exception error)
+                {
+                    HelperLog(FormatFailure("Secure relay helper failed", error));
+                }
             });
             worker.SetApartmentState(ApartmentState.MTA);
             worker.Start();
@@ -500,7 +697,7 @@ internal sealed class SessionService : ServiceBase
 
     private static bool CanRunHelper(string name)
     {
-        return IsSystem() && name.StartsWith(RelayPrefix, StringComparison.Ordinal) &&
+        return name != null && IsSystem() && name.StartsWith(RelayPrefix, StringComparison.Ordinal) &&
             name.Length == RelayPrefix.Length + 32 && IsLowerHex(name.Substring(RelayPrefix.Length));
     }
 
@@ -531,7 +728,7 @@ internal sealed class SessionService : ServiceBase
                     }
                     else payload[0] = UacPrompt.Answer(pid, created, window, answer == "yes");
                 }
-                catch (Exception error) { HelperLog("UAC helper failed: " + error.GetType().Name); }
+                catch (Exception error) { HelperLog(FormatFailure("UAC helper failed", error)); }
             });
             worker.SetApartmentState(ApartmentState.MTA);
             worker.Start();
@@ -589,6 +786,25 @@ internal sealed class SessionService : ServiceBase
     internal enum ConsoleUser { Unknown, None, Owner, Other }
     internal enum RelayMode { Refused = -1, Secure = 0, Full = 1, SignIn = 2 }
 
+    internal static bool ShouldAllowRelayStart(uint session, int consoleState, ConsoleUser user, bool full,
+        out RelayMode mode, out string reason)
+    {
+        if (!IsValidConsoleSession(session))
+        {
+            mode = RelayMode.Refused;
+            reason = "invalid console session " + FormatSessionId(session);
+            return false;
+        }
+        mode = SelectRelayMode(consoleState, user, full);
+        if (mode == RelayMode.Refused)
+        {
+            reason = "console state=" + consoleState + ", user=" + user;
+            return false;
+        }
+        reason = null;
+        return true;
+    }
+
     internal static RelayMode SelectRelayMode(int consoleState, ConsoleUser user, bool full)
     {
         if (user == ConsoleUser.None && full && consoleState != ConsoleUnlocked) return RelayMode.SignIn;
@@ -600,6 +816,7 @@ internal sealed class SessionService : ServiceBase
     /// <summary>The owner's session on the physical screen, locked or not.</summary>
     private bool IsOwnerConsole(uint session)
     {
+        if (!IsValidConsoleSession(session)) return false;
         int state = ConsoleState(session);
         return (state == ConsoleLocked || state == ConsoleUnlocked) && IsOwnerSession(session);
     }
@@ -609,16 +826,31 @@ internal sealed class SessionService : ServiceBase
     private ConsoleUser GetConsoleUser(uint session)
     {
         const int ErrorNoToken = 1008;
-        SafeFileHandle token;
+        if (!IsValidConsoleSession(session)) return ConsoleUser.Unknown;
+        SafeFileHandle token = null;
         if (!WTSQueryUserToken(session, out token))
         {
             int error = Marshal.GetLastWin32Error();
             if (token != null) token.Dispose();
             return error == ErrorNoToken && session == ActiveConsoleSession ? ConsoleUser.None : ConsoleUser.Unknown;
         }
+        if (!IsValidHandle(token))
+        {
+            if (token != null) token.Dispose();
+            return ConsoleUser.Unknown;
+        }
         using (token)
-        using (var user = new WindowsIdentity(token.DangerousGetHandle()))
-            return owner.Equals(user.User) ? ConsoleUser.Owner : ConsoleUser.Other;
+        {
+            try
+            {
+                IntPtr rawToken = token.DangerousGetHandle();
+                if (rawToken == IntPtr.Zero || rawToken == new IntPtr(-1)) return ConsoleUser.Unknown;
+                using (var user = new WindowsIdentity(rawToken))
+                    return user.User != null && owner != null && owner.Equals(user.User) ? ConsoleUser.Owner : ConsoleUser.Other;
+            }
+            catch (ArgumentException) { return ConsoleUser.Unknown; }
+            catch (System.Security.SecurityException) { return ConsoleUser.Unknown; }
+        }
     }
 
     internal static uint ActiveConsoleSession { get { return WTSGetActiveConsoleSessionId(); } }
@@ -629,10 +861,11 @@ internal sealed class SessionService : ServiceBase
     internal static int ConsoleState(uint session)
     {
         const int WTSSessionInfoEx = 25, WTSActive = 0;
-        if (session == UInt32.MaxValue || ActiveConsoleSession != session) return -1;
+        if (!IsValidConsoleSession(session) || ActiveConsoleSession != session) return -1;
         IntPtr buffer;
         uint bytes;
         if (!WTSQuerySessionInformation(IntPtr.Zero, session, WTSSessionInfoEx, out buffer, out bytes)) return -1;
+        if (buffer == IntPtr.Zero) return -1;
         try
         {
             // x64 WTSINFOEXW: DWORD Level, padding for the union's LARGE_INTEGER,
@@ -647,25 +880,34 @@ internal sealed class SessionService : ServiceBase
     private static SafeFileHandle StartHelper(string mode, string pipeName, string answer, uint session, out uint pid,
         bool signIn = false)
     {
+        if (!IsValidConsoleSession(session))
+            throw new InvalidOperationException("Cannot start helper for invalid console session " + FormatSessionId(session) + ".");
+        string exe = CurrentExecutable();
+        if (String.IsNullOrEmpty(exe))
+            throw new InvalidOperationException("Could not resolve current executable path.");
         var job = CreateJobObject(IntPtr.Zero, null);
         try
         {
             var limits = new JobLimits { Basic = new BasicJobLimits { Flags = JobObjectLimitKillOnJobClose } };
-            Check(!job.IsInvalid && SetInformationJobObject(job, JobObjectExtendedLimitInformation,
+            Check(IsValidHandle(job) && SetInformationJobObject(job, JobObjectExtendedLimitInformation,
                 ref limits, Marshal.SizeOf(typeof(JobLimits))));
             // Prefer winlogon.exe's own token in the target session (as AnyDesk/RustDesk do):
             // SendInput to the Winlogon desktop (PIN / password / UAC) is refused with
             // ERROR_ACCESS_DENIED for a plain duplicated service token. Fallback: our token.
             SafeFileHandle self = WinlogonToken(session);
-            if (self == null) Check(OpenProcessToken(GetCurrentProcess(), TokenAllAccess, out self));
+            if (!IsValidHandle(self))
+            {
+                if (self != null) self.Dispose();
+                Check(OpenProcessToken(GetCurrentProcess(), TokenAllAccess, out self) && IsValidHandle(self));
+            }
             using (self)
             {
                 SafeFileHandle token;
-                Check(DuplicateTokenEx(self, TokenAllAccess, IntPtr.Zero, SecurityImpersonation, TokenPrimary, out token));
+                Check(DuplicateTokenEx(self, TokenAllAccess, IntPtr.Zero, SecurityImpersonation, TokenPrimary, out token) &&
+                    IsValidHandle(token));
                 using (token)
                 {
                     Check(SetTokenInformation(token, TokenSessionId, ref session, sizeof(uint)));
-                    string exe = CurrentExecutable();
                     var command = new StringBuilder("\"" + exe + "\" " + mode + " " + pipeName);
                     if (answer != null) command.Append(' ').Append(answer);
                     var startup = new StartupInfo {
@@ -675,6 +917,14 @@ internal sealed class SessionService : ServiceBase
                     // Terminal Services forbids handle inheritance across sessions.
                     Check(CreateProcessAsUser(token, exe, command, IntPtr.Zero, IntPtr.Zero, false,
                         CreateNoWindow | CreateSuspended, IntPtr.Zero, InstallDirectory, ref startup, out info));
+                    if (info.Process == IntPtr.Zero || info.Thread == IntPtr.Zero)
+                    {
+                        if (info.Process != IntPtr.Zero)
+                            using (var strayProcess = new SafeFileHandle(info.Process, true)) TerminateProcess(strayProcess, 1);
+                        if (info.Thread != IntPtr.Zero)
+                            using (var strayThread = new SafeFileHandle(info.Thread, true)) { }
+                        throw new InvalidOperationException("CreateProcessAsUser returned a null handle.");
+                    }
                     using (var process = new SafeFileHandle(info.Process, true))
                     using (var thread = new SafeFileHandle(info.Thread, true))
                     {
@@ -694,23 +944,28 @@ internal sealed class SessionService : ServiceBase
                 }
             }
         }
-        catch { job.Dispose(); throw; }
+        catch { if (job != null) job.Dispose(); throw; }
     }
 
     private static SafeFileHandle WinlogonToken(uint session)
     {
+        if (!IsValidConsoleSession(session)) return null;
+        string winlogonPath = Path.Combine(Environment.SystemDirectory, "winlogon.exe");
         foreach (var process in Process.GetProcessesByName("winlogon"))
         {
+            if (process == null) continue;
             using (process)
             {
                 try
                 {
                     if ((uint)process.SessionId != session) continue;
-                    if (!String.Equals(process.MainModule.FileName,
-                        Path.Combine(Environment.SystemDirectory, "winlogon.exe"), StringComparison.OrdinalIgnoreCase)) continue;
+                    string fileName;
+                    if (!CanUseProcessMainModule(process, out fileName) ||
+                        !String.Equals(fileName, winlogonPath, StringComparison.OrdinalIgnoreCase)) continue;
                     SafeFileHandle token;
                     // TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID
-                    if (OpenProcessToken(process.Handle, 0x0002 | 0x0008 | 0x0001 | 0x0080 | 0x0100, out token)) return token;
+                    if (OpenProcessToken(process.Handle, 0x0002 | 0x0008 | 0x0001 | 0x0080 | 0x0100, out token) &&
+                        IsValidHandle(token)) return token;
                     if (token != null) token.Dispose();
                 }
                 catch (InvalidOperationException) { }
@@ -815,6 +1070,7 @@ internal sealed class SessionService : ServiceBase
         internal static bool TryParse(string line, byte[] secret, out Request request)
         {
             request = null;
+            if (line == null || secret == null) return false;
             string[] parts = line.Split(' ');
             if ((parts.Length != 6 && parts.Length != 7) || !MatchesSecret(parts[0], secret)) return false;
             int monitor, quality;
@@ -831,7 +1087,7 @@ internal sealed class SessionService : ServiceBase
 
         internal static bool MatchesSecret(string value, byte[] secret)
         {
-            if (value.Length != secret.Length * 2) return false;
+            if (value == null || secret == null || value.Length != secret.Length * 2) return false;
             byte[] given = new byte[secret.Length];
             for (int i = 0; i < given.Length; i++)
             {

@@ -1,4 +1,7 @@
 using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.ServiceProcess;
 using System.Threading.Tasks;
 
 internal static class WindowsDesktopDecision
@@ -59,6 +62,107 @@ internal static class WindowsDesktopDecision
         Answer(new String('1', 64) + " answer " + valid + " yes", key, null, null);
         SlowPromptStillGetsItsPicture();
         ClosedPromptStopsTheRetries();
+        FormatFailureIncludesStackRedactsAndTrims();
+        SessionGuardsAndNullInputs();
+    }
+
+    private static void FormatFailureIncludesStackRedactsAndTrims()
+    {
+        byte[] secret = new byte[32];
+        for (int i = 0; i < secret.Length; i++) secret[i] = (byte)(i + 1);
+        string secretHex = BitConverter.ToString(secret).Replace("-", "").ToLowerInvariant();
+        string otherHex = new String('a', 64);
+
+        Exception thrown = null;
+        try
+        {
+            try { throw new NullReferenceException("inner secret=" + secretHex); }
+            catch (Exception inner)
+            {
+                throw new InvalidOperationException(
+                    "outer " + secretHex.ToUpperInvariant() + " hash=" + otherHex + " token=my-tok Bearer my-jwt",
+                    inner);
+            }
+        }
+        catch (Exception ex) { thrown = ex; }
+
+        string formatted = SessionService.FormatFailure("Session helper failed", thrown, secret);
+        Check(formatted.StartsWith("Session helper failed: System.InvalidOperationException", StringComparison.Ordinal), "header");
+        Check(formatted.Contains("System.NullReferenceException"), "inner exception included");
+        Check(formatted.Contains("FormatFailureIncludesStackRedactsAndTrims"), "stack trace included");
+        Check(!formatted.Contains(secretHex) && !formatted.Contains(secretHex.ToUpperInvariant()), "session secret redacted");
+        Check(!formatted.Contains(otherHex), "long hex secret redacted");
+        Check(!formatted.Contains("my-tok") && !formatted.Contains("my-jwt"), "key-value and bearer secrets redacted");
+        Check(formatted.Contains("[REDACTED]"), "redaction marker present");
+
+        string win32 = SessionService.FormatFailure("Session helper failed", new Win32Exception(5), secret);
+        Check(win32.Contains("(Win32 5)"), "Win32 error code included");
+
+        string longMessage = SessionService.FormatFailure("Session helper failed", new Exception(new String('x', 500)), secret, 120);
+        Check(longMessage.Length == 120 && longMessage.EndsWith("(truncated)", StringComparison.Ordinal), "long message trimmed");
+
+        string nullEx = SessionService.FormatFailure(null, null, secret, 8);
+        Check(nullEx.Length == 8, "null exception and tiny limit handled");
+
+        Check(SessionService.TrimForEventLog(null, 10) == "", "TrimForEventLog handles null");
+    }
+
+    private static void SessionGuardsAndNullInputs()
+    {
+        Check(!SessionService.IsValidConsoleSession(UInt32.MaxValue), "0xFFFFFFFF invalid");
+        Check(!SessionService.IsValidConsoleSession(0), "session 0 invalid");
+        Check(SessionService.IsValidConsoleSession(1), "session 1 valid");
+        Check(SessionService.FormatSessionId(UInt32.MaxValue) == "none (0xFFFFFFFF)", "format 0xFFFFFFFF");
+        Check(SessionService.FormatSessionId(2) == "2", "format numeric session");
+
+        SessionService.RelayMode mode;
+        string reason;
+        Check(!SessionService.ShouldAllowRelayStart(UInt32.MaxValue, SessionService.ConsoleUnlocked,
+            SessionService.ConsoleUser.Owner, true, out mode, out reason) &&
+            mode == SessionService.RelayMode.Refused && reason.Contains("0xFFFFFFFF"), "refuse 0xFFFFFFFF even for Owner");
+        Check(!SessionService.ShouldAllowRelayStart(0, SessionService.ConsoleLocked,
+            SessionService.ConsoleUser.None, true, out mode, out reason) &&
+            mode == SessionService.RelayMode.Refused, "refuse session 0 even for None");
+        Check(SessionService.ShouldAllowRelayStart(1, SessionService.ConsoleUnlocked,
+            SessionService.ConsoleUser.Owner, true, out mode, out reason) &&
+            mode == SessionService.RelayMode.Full && reason == null, "allow valid owner session");
+
+        Check(SessionService.ShouldClearSessionPrompts(SessionChangeReason.SessionLogoff), "clear on logoff");
+        Check(SessionService.ShouldClearSessionPrompts(SessionChangeReason.ConsoleDisconnect), "clear on disconnect");
+        Check(!SessionService.ShouldClearSessionPrompts(SessionChangeReason.SessionLock), "keep on lock");
+        Check(!SessionService.ShouldClearSessionPrompts(SessionChangeReason.SessionUnlock), "keep on unlock");
+        Check(!SessionService.ShouldClearSessionPrompts(SessionChangeReason.SessionLogon), "keep on logon");
+        Check(!SessionService.ShouldClearSessionPrompts(SessionChangeReason.ConsoleConnect), "keep on connect");
+
+        string fileName;
+        Check(!SessionService.CanUseProcessMainModule(null, out fileName) && fileName == null, "null process safe");
+        using (var current = Process.GetCurrentProcess())
+            Check(SessionService.CanUseProcessMainModule(current, out fileName) && !String.IsNullOrEmpty(fileName), "current process module ok");
+
+        Check(UacPrompt.ProcessCreation(1, UInt32.MaxValue) == 0, "ProcessCreation rejects 0xFFFFFFFF");
+        Check(UacPrompt.ProcessCreation(1, 0) == 0, "ProcessCreation rejects session 0");
+
+        SessionService.Request parsed;
+        string id, answer;
+        Check(!SessionService.Request.TryParse(null, new byte[32], out parsed), "Request.TryParse null line");
+        Check(!SessionService.Request.TryParse("abc", null, out parsed), "Request.TryParse null secret");
+        Check(!SessionService.Request.MatchesSecret(null, new byte[32]), "MatchesSecret null value");
+        Check(!SessionService.Request.MatchesSecret("00", null), "MatchesSecret null secret");
+        Check(!SessionService.TryParseUacAnswer(null, new byte[32], out id, out answer), "TryParseUacAnswer null line");
+        Check(!SessionService.TryParseUacAnswer("abc", null, out id, out answer), "TryParseUacAnswer null secret");
+
+        uint readVal;
+        Check(!UacMonitor.TryReadUInt32(null, out readVal), "TryReadUInt32 null");
+        Check(!UacMonitor.TryReadUInt32(-1, out readVal), "TryReadUInt32 negative int");
+        Check(!UacMonitor.TryReadUInt32("12", out readVal), "TryReadUInt32 string");
+        Check(UacMonitor.TryReadUInt32((uint)42, out readVal) && readVal == 42, "TryReadUInt32 uint");
+        Check(UacMonitor.TryReadUInt32(7, out readVal) && readVal == 7, "TryReadUInt32 int");
+        Check(UacMonitor.TryReadUInt32((ulong)9, out readVal) && readVal == 9, "TryReadUInt32 ulong");
+    }
+
+    private static void Check(bool condition, string what)
+    {
+        if (!condition) throw new InvalidOperationException("Failed: " + what);
     }
 
     private static void SlowPromptStillGetsItsPicture()
