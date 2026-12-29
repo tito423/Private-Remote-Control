@@ -29,14 +29,16 @@ internal static class UacPrompt
 
     internal static long ProcessCreation(uint pid, uint session)
     {
-        if (pid > Int32.MaxValue) return 0;
+        if (pid > Int32.MaxValue || !SessionService.IsValidConsoleSession(session)) return 0;
         try
         {
             using (var process = Process.GetProcessById((int)pid))
             {
-                if (process.HasExited || process.SessionId != session ||
+                string fileName;
+                if (process == null || process.HasExited || (uint)process.SessionId != session ||
                     !String.Equals(process.ProcessName, "consent", StringComparison.OrdinalIgnoreCase) ||
-                    !String.Equals(process.MainModule.FileName, ConsentPath, StringComparison.OrdinalIgnoreCase) ||
+                    !SessionService.CanUseProcessMainModule(process, out fileName) ||
+                    !String.Equals(fileName, ConsentPath, StringComparison.OrdinalIgnoreCase) ||
                     !SessionService.IsSystemProcess(process)) return 0;
                 return process.StartTime.ToFileTimeUtc();
             }
@@ -148,8 +150,11 @@ internal static class UacPrompt
 
     private static AutomationElement[] ConsentButtons(AutomationElement root)
     {
-        var elements = root.FindAll(TreeScope.Descendants, Condition.TrueCondition).Cast<AutomationElement>()
-            .Where(element => !element.Current.IsOffscreen).ToArray();
+        if (root == null) return null;
+        var found = root.FindAll(TreeScope.Descendants, Condition.TrueCondition);
+        if (found == null) return null;
+        var elements = found.Cast<AutomationElement>()
+            .Where(element => element != null && !element.Current.IsOffscreen).ToArray();
         if (elements.Any(element => element.Current.IsPassword || element.Current.ControlType == ControlType.Edit))
             return null;
         var buttons = elements.Where(element => {
@@ -197,14 +202,15 @@ internal static class UacPrompt
 
     private static Snapshot ReadLabels(AutomationElement root, IntPtr window)
     {
-        var labels = root.FindAll(TreeScope.Descendants,
-            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text)).Cast<AutomationElement>()
-            .Where(element => !element.Current.IsOffscreen && !String.IsNullOrWhiteSpace(element.Current.Name))
+        var found = root == null ? null : root.FindAll(TreeScope.Descendants,
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text));
+        var labels = found == null ? new AutomationElement[0] : found.Cast<AutomationElement>()
+            .Where(element => element != null && !element.Current.IsOffscreen && !String.IsNullOrWhiteSpace(element.Current.Name))
             .OrderBy(element => element.Current.BoundingRectangle.Top).ToArray();
         string program = null, publisher = null, preceding = null;
         foreach (var label in labels)
         {
-            string value = label.Current.Name.Trim();
+            string value = (label.Current.Name ?? "").Trim();
             string id = label.Current.AutomationId ?? "";
             if (String.Equals(id, "ProgramName", StringComparison.OrdinalIgnoreCase) ||
                 String.Equals(id, "AppName", StringComparison.OrdinalIgnoreCase)) program = value;
@@ -237,7 +243,8 @@ internal static class UacPrompt
         {
             using (var graphics = Graphics.FromImage(source))
                 graphics.CopyFromScreen(area.Location, Point.Empty, area.Size, CopyPixelOperation.SourceCopy);
-            var codec = ImageCodecInfo.GetImageEncoders().First(encoder => encoder.FormatID == ImageFormat.Jpeg.Guid);
+            var codec = ImageCodecInfo.GetImageEncoders().FirstOrDefault(encoder => encoder.FormatID == ImageFormat.Jpeg.Guid);
+            if (codec == null) return null;
             for (int width = Math.Min(area.Width, 720); width > 0; width /= 2)
             {
                 int height = Math.Max(1, area.Height * width / area.Width);

@@ -187,6 +187,7 @@ internal static class DesktopHost
     internal static int RunLockScreen(Stream relay, int display, int quality, bool localCursor, bool protocolV2,
         SessionService.RelayMode mode)
     {
+        if (relay == null) return 4;
         Native.SecureDesktopMode = true;
         Native.FollowAllDesktops = mode == SessionService.RelayMode.Full;
         Native.SignInOnly = mode == SessionService.RelayMode.SignIn;
@@ -218,12 +219,17 @@ internal static class DesktopHost
             ReleaseMouse();
             if (stopped || handBack)
             {
-                lock (StreamLock)
+                try
                 {
-                    // Private relay packets, consumed by Node before reaching the phone.
-                    WriteInt(relay, stopped ? -4 : -3);
-                    relay.Flush();
+                    lock (StreamLock)
+                    {
+                        // Private relay packets, consumed by Node before reaching the phone.
+                        WriteInt(relay, stopped ? -4 : -3);
+                        relay.Flush();
+                    }
                 }
+                catch (IOException) { }
+                catch (ObjectDisposedException) { }
                 // Let the client receive the final packet before the service disconnects.
                 input.Join(1000);
             }
@@ -952,9 +958,12 @@ internal static class DesktopHost
 
     private static void Apply(Dictionary<string, object> item)
     {
+        if (item == null || !item.ContainsKey("op")) return;
+        string op = item["op"] as string;
+        if (op == null) return;
         Rectangle currentBounds;
         lock (StateLock) currentBounds = bounds;
-        switch ((string)item["op"])
+        switch (op)
         {
             case "move":
                 int x = MapCoordinate(Convert.ToDouble(item["x"]), currentBounds.Left, currentBounds.Width);
@@ -974,7 +983,10 @@ internal static class DesktopHost
                 if (horizontal != 0) Native.Mouse(0x1000, horizontal * 120);
                 break;
             case "key": Native.Chord(Convert.ToInt32(item["key"]), Convert.ToInt32(item["mod"])); break;
-            case "text": Native.Type((string)item["text"]); break;
+            case "text":
+                string text = item["text"] as string;
+                if (!String.IsNullOrEmpty(text)) Native.Type(text);
+                break;
         }
     }
 
@@ -1456,7 +1468,8 @@ internal static class DesktopHost
                 if (SameDesktop(name, attachedDesktopName)) return true;
                 // A thread that is already on this desktop needs no switch (SetThreadDesktop
                 // fails with ERROR_BUSY once the thread owns a window, e.g. an STA/OLE window).
-                bool already = SameDesktop(name, DesktopName(GetThreadDesktop(GetCurrentThreadId())));
+                IntPtr threadDesktop = GetThreadDesktop(GetCurrentThreadId());
+                bool already = threadDesktop != IntPtr.Zero && SameDesktop(name, DesktopName(threadDesktop));
                 if (!already && !SetThreadDesktop(desktop)) { LastAttachFailure = "SetThreadDesktop(" + name + ") err=" + Marshal.GetLastWin32Error(); return false; }
 
                 // Windows will not close the old handle while the thread is attached to it.
@@ -1573,6 +1586,7 @@ internal static class DesktopHost
 
         internal static void Type(string text)
         {
+            if (String.IsNullOrEmpty(text)) return;
             var events = new List<Input>();
             foreach (char character in text)
             {
