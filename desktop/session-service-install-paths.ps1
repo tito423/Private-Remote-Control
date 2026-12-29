@@ -78,3 +78,48 @@ function Assert-InstalledService {
         throw 'The installed service belongs to a different owner or path.'
     }
 }
+
+function Assert-SessionExecutable([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -Force
+    if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Unexpected desktop companion path at $Path"
+    }
+}
+
+function Copy-SessionPackageToStage([string]$Source, [string]$Hash) {
+    $stage = Join-Path $installDirectory ([Guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        [IO.File]::Copy($Source, $stage, $false)
+        if ((Get-FileHash -LiteralPath $stage -Algorithm SHA256).Hash -ne $Hash) {
+            throw 'The staged desktop companion failed SHA-256 verification.'
+        }
+        return $stage
+    } catch {
+        [IO.File]::Delete($stage)
+        throw
+    }
+}
+
+# Wait for Windows to confirm the state before replacing a binary or reporting success.
+function Stop-SessionAndWait {
+    $service = Get-Service -Name $serviceName
+    try {
+        if ($service.Status -notin @('Stopped', 'StopPending')) { Stop-Service -InputObject $service }
+        $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(20))
+    } finally { $service.Dispose() }
+}
+
+function Start-SessionAndWait {
+    Start-Service -Name $serviceName
+    $service = Get-Service -Name $serviceName
+    try { $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(20)) }
+    finally { $service.Dispose() }
+}
+
+function Write-SessionInstallHash([string]$Project, [string]$Hash) {
+    try {
+        "$Hash  $installedExe" | Set-Content -LiteralPath (Join-Path $Project 'runtime\session-host-install.txt') -Encoding ASCII
+    } catch {
+        Write-Warning "Could not save the session host verification log: $($_.Exception.Message)"
+    }
+}

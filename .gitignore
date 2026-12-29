@@ -20,3 +20,4 @@ android/local.properties
 *.p12
 *.log
 /TASK_FOLLOWUP.md
+server-service.sha256

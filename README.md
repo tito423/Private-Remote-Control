@@ -18,7 +18,7 @@ Both apps offer dark, light and ten colour themes (Classic paper, Night, Sepia, 
 
 1. Verify the installer ZIP against the release SHA-256. Extract it, then run `Private Remote Control Setup.exe` (or `Setup.cmd`) in your Windows session.
 2. Setup needs [Tailscale](https://tailscale.com/download/windows). If it is missing, Setup opens the download page and continues by itself after you install it and sign in. It also opens the page for MagicDNS and HTTPS certificates when they are off, then prepares the private HTTPS route. The first time, Tailscale may print a link for turning on Serve.
-3. Approve the Windows administrator prompt for the lock-screen service and the limited before-sign-in task. The setup dialog shows the HTTPS address and the first pairing code. Run Setup again to update the service and preserve pairing.
+3. Approve the administrator prompt using the signed-in owner's account. Setup installs the server and lock-screen host as LocalSystem services and displays the HTTPS address on first install. Open the Windows app's Server tab to create a pairing code. Run Setup again to update both services and preserve pairing. `Setup.cmd -Legacy` selects scheduled-task mode after any installed server service has been rolled back.
 
    In Tailscale on the host, enable Run Unattended to allow connections before Windows sign-in. Limit the HTTPS port to the devices that need it. If you use Tailnet Lock, approve the host.
 4. In the Windows companion, open the storage page and share the folders you choose. File sharing starts with an empty list. Enable writes only on folders that need them.
@@ -63,7 +63,7 @@ Shared folders start empty. Drive and disk features start off. For the optional 
 
 ## Uninstall
 
-Close the Android app and uninstall it in Android Settings. On the host, run Uninstall.cmd from the extracted installer. Approve the administrator prompt to remove the service and before-sign-in task. Uninstall removes the per-user tasks and moves the installation to the Recycle Bin. Back up the local config and runtime directory first if you want to retain pairing. Disable the specific Serve HTTPS route in an Administrator terminal.
+Close the Android app and uninstall it in Android Settings. If the host uses the LocalSystem server, first run `app\desktop\uninstall-server-service.ps1 -OwnerSid <owner SID>` from the extracted installer in a PowerShell window elevated as the owner. It restores pairing state to the original location. Then run `Uninstall.cmd` and approve elevation to remove the session host and startup tasks and move the per-user installation to the Recycle Bin. Back up the local config and runtime directory first if you want to retain pairing. Disable the matching Serve HTTPS route in an administrator terminal.
 
 ```powershell
 tailscale serve --https=10000 off
