@@ -34,6 +34,8 @@ internal static class DesktopHost
     private static int currentMonitor;
     private static int currentQuality = 1;
     private static int currentFpsOverride;
+    // The zoomed part of the monitor the phone shows; null streams the whole monitor.
+    private static RectangleF? currentView;
     private static bool configChanged;
     private static bool protoV2;
     private static bool watchLockTransition;
@@ -869,8 +871,13 @@ internal static class DesktopHost
             using (var setting = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, jpeg))
             using (var parameters = new EncoderParameters(1))
             using (var packet = new MemoryStream())
+            using (var detail = new DetailFrame())
+            using (var detailSetting = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, Math.Max(jpeg, StreamView.DetailJpegQuality)))
+            using (var detailParameters = new EncoderParameters(1))
             {
                 parameters.Param[0] = setting;
+                detailParameters.Param[0] = detailSetting;
+                Rectangle sentCrop = Rectangle.Empty;
                 resize.InterpolationMode = activeQuality >= 2 ? InterpolationMode.Bilinear : InterpolationMode.Low;
                 byte[] previous = null;
                 Point? renderedCursor = null;
@@ -998,23 +1005,37 @@ internal static class DesktopHost
                             cursor = new Point(pointer.X - activeBounds.Left, pointer.Y - activeBounds.Top);
                     }
 
+                    // Only a phone that reads frame-region events (protocol v2) gets a zoomed part.
+                    RectangleF? view;
+                    lock (StateLock) view = protoV2 ? currentView : null;
+                    Rectangle crop = view.HasValue ? StreamView.Crop(activeBounds.Size, view.Value) : Rectangle.Empty;
+                    bool regionChanged = crop != sentCrop || (previous == null && !crop.IsEmpty);
+
                     byte[] frame = previous;
-                    if (previous == null || update == CaptureUpdate.Updated || cursor != renderedCursor)
+                    if (previous == null || regionChanged || update == CaptureUpdate.Updated || cursor != renderedCursor)
                     {
-                        resize.DrawImage(raw, new Rectangle(0, 0, width, height));
-                        if (cursor.HasValue)
-                        {
-                            Point tip = cursor.Value;
-                            Cursors.Arrow.DrawStretched(resize, new Rectangle(
-                                (int)(tip.X * scale), (int)(tip.Y * scale),
-                                Math.Max(1, (int)(18 * scale)), Math.Max(1, (int)(22 * scale))));
-                        }
                         packet.SetLength(0);
-                        scaled.Save(packet, codec, parameters);
+                        if (crop.IsEmpty)
+                        {
+                            resize.DrawImage(raw, new Rectangle(0, 0, width, height));
+                            if (cursor.HasValue)
+                            {
+                                Point tip = cursor.Value;
+                                Cursors.Arrow.DrawStretched(resize, new Rectangle(
+                                    (int)(tip.X * scale), (int)(tip.Y * scale),
+                                    Math.Max(1, (int)(18 * scale)), Math.Max(1, (int)(22 * scale))));
+                            }
+                            scaled.Save(packet, codec, parameters);
+                        }
+                        else
+                        {
+                            detail.Render(raw, crop, StreamView.Output(crop, scaled.Size), cursor)
+                                .Save(packet, codec, detailParameters);
+                        }
                         frame = packet.ToArray();
                         renderedCursor = cursor;
                     }
-                    if ((previous == null || lastSent.ElapsedMilliseconds >= 1100 ||
+                    if ((previous == null || regionChanged || lastSent.ElapsedMilliseconds >= 1100 ||
                         (!Object.ReferenceEquals(frame, previous) && !previous.SequenceEqual(frame))) && Native.InputAllowed())
                     {
                         lock (StreamLock)
@@ -1027,12 +1048,17 @@ internal static class DesktopHost
                                 WriteInt(output, activeBounds.Width);
                                 WriteInt(output, activeBounds.Height);
                             }
+                            // The phone places the next frame by this region; width 0 is the whole monitor.
+                            if (regionChanged) EmitControlEvent(new {
+                                type = "frame-region", x = crop.X, y = crop.Y, width = crop.Width, height = crop.Height,
+                                desktopWidth = activeBounds.Width, desktopHeight = activeBounds.Height });
                             WriteInt(output, frame.Length);
                             output.Write(frame, 0, frame.Length);
                             Volatile.Write(ref lastFrameDesktop, Native.AttachedDesktopName);
                             output.Flush();
                         }
                         previous = frame;
+                        sentCrop = crop;
                         lastSent.Restart();
                     }
                     Stop.WaitOne(Math.Max(1, 1000 / fps - (int)frameTime.ElapsedMilliseconds));
@@ -1068,7 +1094,7 @@ internal static class DesktopHost
         string cmd = control.ContainsKey("control") ? Convert.ToString(control["control"]) : "";
         // The lock-screen helper takes only view controls; the full-desktop helper serves
         // the whole control session, so it takes every control a user helper takes.
-        if (Native.SecureDesktopMode && !Native.FollowAllDesktops && cmd != "monitor" && cmd != "quality") return;
+        if (Native.SecureDesktopMode && !Native.FollowAllDesktops && cmd != "monitor" && cmd != "quality" && cmd != "view") return;
         if (cmd == "watch-clipboard" && Native.FollowAllDesktops && control.ContainsKey("enabled"))
         {
             watchRelayClipboard = Convert.ToBoolean(control["enabled"]);
@@ -1093,11 +1119,26 @@ internal static class DesktopHost
                 lock (StateLock)
                 {
                     currentMonitor = mon;
+                    currentView = null; // A zoom on one monitor means nothing on another.
                     bounds = nextBounds;
                     configChanged = true;
                 }
                 EmitControlEvent(new { type = "monitor-changed", monitor = mon, width = nextBounds.Width, height = nextBounds.Height });
             }
+            return;
+        }
+        if (cmd == "view")
+        {
+            RectangleF? next = null;
+            try
+            {
+                if (control.ContainsKey("x") && control.ContainsKey("y") && control.ContainsKey("width") && control.ContainsKey("height"))
+                    next = StreamView.Parse(Convert.ToDouble(control["x"]), Convert.ToDouble(control["y"]),
+                        Convert.ToDouble(control["width"]), Convert.ToDouble(control["height"]));
+            }
+            catch (FormatException) { }
+            catch (InvalidCastException) { }
+            lock (StateLock) currentView = next;
             return;
         }
         if (cmd == "quality")
@@ -1148,7 +1189,10 @@ internal static class DesktopHost
     }
 
     private const int DesktopSwitchMs = 600, DesktopRetryMs = 20, ButtonHoldMs = 30;
+    // One display frame: lets the window under a fresh position see the move before the press.
+    private const int MoveSettleMs = 16;
     private static readonly Stopwatch sincePress = new Stopwatch();
+    private static readonly Stopwatch sinceMove = new Stopwatch();
 
     private static void ReadInput(Stream stream)
     {
@@ -1221,6 +1265,16 @@ internal static class DesktopHost
         }
     }
 
+    // A tap arrives as a move and a press together. Browsers and Electron apps hit-test the
+    // press against the last mouse move they handled, so a press right behind the move can
+    // land on the previous spot or nowhere.
+    private static void SettleAfterMove()
+    {
+        if (!sinceMove.IsRunning) return;
+        long remaining = MoveSettleMs - sinceMove.ElapsedMilliseconds;
+        if (remaining > 0) Thread.Sleep((int)remaining);
+    }
+
     // A press and release in the same instant is missed by programs that sample the button state.
     private static void HoldButton()
     {
@@ -1245,11 +1299,15 @@ internal static class DesktopHost
             case "move":
                 int x = MapCoordinate(Convert.ToDouble(item["x"]), currentBounds.Left, currentBounds.Width);
                 int y = MapCoordinate(Convert.ToDouble(item["y"]), currentBounds.Top, currentBounds.Height);
-                if (Native.InputAllowed()) Native.SetCursorPos(x, y);
+                if (Native.InputAllowed())
+                {
+                    Native.MoveTo(x, y);
+                    sinceMove.Restart();
+                }
                 break;
-            case "left-down": left = true; Native.Mouse(0x0002, 0); sincePress.Restart(); break;
+            case "left-down": SettleAfterMove(); left = true; Native.Mouse(0x0002, 0); sincePress.Restart(); break;
             case "left-up": HoldButton(); left = false; Native.Mouse(0x0004, 0); TextFocus.Probe(); break;
-            case "right-down": right = true; Native.Mouse(0x0008, 0); sincePress.Restart(); break;
+            case "right-down": SettleAfterMove(); right = true; Native.Mouse(0x0008, 0); sincePress.Restart(); break;
             case "right-up": HoldButton(); right = false; Native.Mouse(0x0010, 0); break;
             case "wheel":
                 int vertical = Convert.ToInt32(item["delta"]);
@@ -2326,6 +2384,29 @@ internal static class DesktopHost
             }
             if (onSuccess != null) onSuccess(events.Length);
             return true;
+        }
+
+        private const uint MouseMove = 0x0001, MouseVirtualDesk = 0x4000, MouseAbsolute = 0x8000;
+
+        /// <summary>
+        /// Moves through the input queue, in order with the clicks that follow, so the target window
+        /// receives a real mouse move there. SetCursorPos afterwards pins the exact pixel.
+        /// </summary>
+        internal static void MoveTo(int x, int y)
+        {
+            Rectangle desk = SystemInformation.VirtualScreen;
+            Send(new[] { new Input { value = new InputValue { mouse = new MouseInput {
+                x = AbsoluteAxis(x, desk.Left, desk.Width), y = AbsoluteAxis(y, desk.Top, desk.Height),
+                flags = MouseMove | MouseVirtualDesk | MouseAbsolute } } } });
+            SetCursorPos(x, y);
+        }
+
+        /// <summary>Windows reads absolute input as pixel = value * size / 65536; this is the smallest value that lands on the pixel.</summary>
+        internal static int AbsoluteAxis(int pixel, int origin, int size)
+        {
+            if (size <= 1) return 0;
+            long offset = Math.Max(0, Math.Min(size - 1, pixel - origin));
+            return (int)Math.Min(65535, (offset * 65536 + size - 1) / size);
         }
 
         internal static void Mouse(uint flags, int delta)

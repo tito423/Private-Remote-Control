@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { access, mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { cleanEvents } from '../desktop/desktop.mjs'
+import { cleanEvents, streamView } from '../desktop/desktop.mjs'
 import assert from 'node:assert/strict'
 
 const pointer = 'android/src/app/privateserver/mobile/DesktopPointer.java'
@@ -14,7 +14,7 @@ test('Android pointer geometry preserves physical pixel centers and fractional s
   const dir = await mkdtemp(path.join(os.tmpdir(),'desktop-pointer-java-'))
   t.after(() => rm(dir,{ recursive:true, force:true }))
   try {
-    execFileSync(java('javac'),['-d',dir,pointer,path.join(fixtures,'PointerMath.java')])
+    execFileSync(java('javac'),['-d',dir,pointer,'android/src/app/privateserver/mobile/StreamRegion.java',path.join(fixtures,'PointerMath.java')])
   } catch (error) {
     if (error.code === 'ENOENT') return t.skip('JDK unavailable')
     throw error
@@ -53,4 +53,13 @@ test('desktop wheel transport preserves both axes and still accepts vertical-onl
   for (const deltaX of [-13,13,0.5,'1',null,Infinity]) {
     assert.throws(() => cleanEvents([{op:'wheel',delta:0,deltaX}]), {status:400})
   }
+})
+
+test('a zoom view is accepted only inside the monitor and the whole monitor means no view', () => {
+  assert.deepEqual(streamView({ x: 0.25, y: 0.5, width: 0.2, height: 0.5 }), { x: 0.25, y: 0.5, width: 0.2, height: 0.5 })
+  assert.equal(streamView({ x: 0, y: 0, width: 1, height: 1 }), null)
+  for (const bad of [
+    { x: 0.9, y: 0, width: 0.2, height: 0.2 }, { x: -0.1, y: 0, width: 0.2, height: 0.2 },
+    { x: '0.1', y: 0, width: 0.2, height: 0.2 }, { x: 0, y: 0, width: NaN, height: 0.2 }, { x: 0, y: 0 },
+  ]) assert.throws(() => streamView(bad), { status: 400 })
 })

@@ -9,7 +9,7 @@ New-Item -ItemType Directory -Force -Path (Split-Path -Parent $output) | Out-Nul
 $sources = 'DesktopHost.cs', 'DesktopPower.cs', 'SessionService.cs', 'SessionOperations.cs', 'UacMonitor.cs',
     'UacPrompt.cs', 'PhoneMic.cs', 'StopBarFold.cs', 'TaskRules.cs', 'TaskTheme.cs', 'TaskOwner.cs',
     'TaskServices.cs', 'TaskProcesses.cs', 'TaskPerformance.cs', 'TaskRollback.cs', 'TaskRollbackPlan.cs',
-    'TaskRollbackFiles.cs', 'TaskOperations.cs', 'DesktopCapture.cs', 'DxgiCapture.cs', 'DxgiNative.cs' |
+    'TaskRollbackFiles.cs', 'TaskOperations.cs', 'DesktopCapture.cs', 'DxgiCapture.cs', 'DxgiNative.cs', 'StreamView.cs' |
     ForEach-Object { Join-Path $PSScriptRoot $_ }
 $testArgs = @()
 if ($TestSource -and $TestEntry) {

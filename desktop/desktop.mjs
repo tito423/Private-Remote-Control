@@ -147,6 +147,18 @@ const allowedKeys = new Set([
   ...Array.from({ length: 24 }, (_, index) => 112 + index),
 ])
 
+/** The zoomed part of the monitor a phone shows, in monitor fractions; null is the whole monitor. */
+export function streamView(message) {
+  const parts = ['x', 'y', 'width', 'height'].map((key) => message[key])
+  if (!parts.every((value) => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1)) {
+    throw failure(400, 'منطقة التكبير غير صالحة.')
+  }
+  const [x, y, width, height] = parts
+  if (width >= 0.995 && height >= 0.995) return null
+  if (x + width > 1.000001 || y + height > 1.000001) throw failure(400, 'منطقة التكبير غير صالحة.')
+  return { x, y, width, height }
+}
+
 export function cleanEvents(events) {
   if (!Array.isArray(events) || !events.length || events.length > 64) throw failure(400, 'إدخال التحكم غير صالح.')
   return events.map((event) => {
@@ -1221,6 +1233,7 @@ export function makeDesktop({
           session.fullDesktop = nextFullDesktop
           attachHelper(next ?? spawnHelper(session.monitor, session.quality, session.externalStopBar, watchLock), watchLock)
           if (session.fps) helper.stdin.write(JSON.stringify({ control: 'quality', quality: session.quality, fps: session.fps }) + '\n')
+          if (session.view) helper.stdin.write(JSON.stringify({ control: 'view', ...session.view }) + '\n')
           if (session.lockOnEnd && !systemService) helper.stdin.write('{"control":"lock-on-end","enabled":true}\n')
           updateClipboardWatcher(session)
         }
@@ -1416,9 +1429,17 @@ export function makeDesktop({
       const mon = Number(message.monitor)
       if (!Number.isInteger(mon) || mon < -1 || mon > 15) throw failure(400, 'رقم الشاشة غير صالح.')
       active.monitor = mon
+      active.view = null // The helper drops a zoom when the monitor changes.
       sendHelper({ control: 'monitor', monitor: mon })
       audit?.emit('session-updated', sessionSummary(active))
       return { ok: true, monitor: mon }
+    }
+
+    if (op === 'view') {
+      const view = streamView(message)
+      active.view = view
+      sendHelper({ control: 'view', ...(view ?? { x: 0, y: 0, width: 1, height: 1 }) })
+      return { ok: true, view }
     }
 
     if (op === 'quality') {

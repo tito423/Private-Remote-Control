@@ -21,6 +21,25 @@ public final class PointerMath {
         near(DesktopPointer.fromPixel(1919,1920),1,0);
         near(DesktopPointer.pixel(.5,1920),960,0);
         near(DesktopPointer.absolute(12,0,20,1),0,0);
+        streamRegions();
+    }
+
+    // The zoomed view requested from the laptop and where its sharp frame is drawn back.
+    private static void streamRegions() {
+        if (StreamRegion.visible(0, 0, 1080, 675, 1080, 2000) != null) throw new AssertionError("fit view must be whole");
+        // 4x zoom centred: the monitor is drawn 4320 wide starting 1620 left of the view.
+        double[] view = StreamRegion.visible(-1620, -337.5f, 4320, 2700, 1080, 2025);
+        near(view[0], .375, 1e-6); near(view[2], .25, 1e-6);
+        near(view[1], .125, 1e-6); near(view[3], .75, 1e-6);
+        if (!StreamRegion.sameView(view, new double[]{.376, .125, .25, .75})) throw new AssertionError("tiny change resent");
+        if (StreamRegion.sameView(view, null)) throw new AssertionError("zoom out not sent");
+        StreamRegion region = StreamRegion.of(720, 150, 480, 900, 1920, 1200);
+        if (region == null || region.whole()) throw new AssertionError("valid region rejected");
+        float[] place = region.place(-1620, -337.5f, 4320, 2700);
+        near(place[0], 0, 1e-3); near(place[2], 1080, 1e-3);
+        if (StreamRegion.of(1800, 0, 480, 100, 1920, 1200) != null) throw new AssertionError("region outside the monitor accepted");
+        StreamRegion whole = StreamRegion.of(0, 0, 0, 0, 1920, 1200);
+        if (whole == null || !whole.whole()) throw new AssertionError("whole monitor not recognised");
     }
 
     private static void near(double actual,double expected,double tolerance) {
