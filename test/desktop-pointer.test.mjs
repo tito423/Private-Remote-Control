@@ -35,6 +35,7 @@ test('Windows pointer mapping rounds and applies both positive and negative moni
     path.resolve('desktop/DesktopHost.cs'),path.resolve('desktop/DesktopPower.cs'),path.resolve('desktop/SessionService.cs'),
     path.resolve('desktop/SessionOperations.cs'),
     path.resolve('desktop/UacMonitor.cs'), path.resolve('desktop/UacPrompt.cs'), path.resolve('desktop/PhoneMic.cs'), path.resolve('desktop/StopBarFold.cs'),
+    ...['DesktopCapture.cs', 'DxgiCapture.cs', 'DxgiNative.cs'].map((name) => path.resolve('desktop', name)),
     path.resolve(fixtures,'WindowsPointerMath.cs')],{ stdio:'inherit' })
   execFileSync(binary)
 })

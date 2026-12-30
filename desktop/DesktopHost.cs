@@ -41,7 +41,7 @@ internal static class DesktopHost
     private static volatile bool watchRelayClipboard;
     private static Stream stdoutStream;
     private static int indicatorStarted;
-    private static PrivacyCurtain privacyCurtain;
+    private static volatile PrivacyCurtain privacyCurtain;
     private static int locallyStopped;
     private static ChatBanner chatBanner;
 
@@ -506,11 +506,11 @@ internal static class DesktopHost
         if (!Int32.TryParse(monitorArg, out display)) return 4;
         Rectangle rect;
         if (!TryResolveMonitorBounds(display, out rect)) return 4;
-        using (var bmp = new Bitmap(rect.Width, rect.Height, PixelFormat.Format24bppRgb))
-        using (Graphics g = Graphics.FromImage(bmp))
+        using (var bmp = new Bitmap(rect.Width, rect.Height, PixelFormat.Format32bppRgb))
+        using (var capture = new DesktopCapture())
         {
             if (!desktopAvailable()) return 3;
-            g.CopyFromScreen(rect.Location, Point.Empty, rect.Size, CopyPixelOperation.SourceCopy);
+            capture.Grab(bmp, rect, Native.InConsoleSession());
             if (!desktopAvailable()) return 3;
             bmp.Save(output, ImageFormat.Png);
             output.Flush();
@@ -841,9 +841,9 @@ internal static class DesktopHost
             int width = Math.Max(1, (int)(activeBounds.Width * scale));
             int height = Math.Max(1, (int)(activeBounds.Height * scale));
 
-            using (var raw = new Bitmap(activeBounds.Width, activeBounds.Height, PixelFormat.Format24bppRgb))
+            using (var source = new DesktopCapture())
+            using (var raw = new Bitmap(activeBounds.Width, activeBounds.Height, PixelFormat.Format32bppRgb))
             using (var scaled = new Bitmap(width, height, PixelFormat.Format24bppRgb))
-            using (Graphics grab = Graphics.FromImage(raw))
             using (Graphics resize = Graphics.FromImage(scaled))
             using (var setting = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, jpeg))
             using (var parameters = new EncoderParameters(1))
@@ -852,6 +852,8 @@ internal static class DesktopHost
                 parameters.Param[0] = setting;
                 resize.InterpolationMode = activeQuality >= 2 ? InterpolationMode.Bilinear : InterpolationMode.Low;
                 byte[] previous = null;
+                Point? renderedCursor = null;
+                Stopwatch monitorCheck = Stopwatch.StartNew();
                 string capturedDesktop = Native.AttachedDesktopName;
                 Stopwatch lastSent = Stopwatch.StartNew();
 
@@ -871,6 +873,7 @@ internal static class DesktopHost
                         if (ordinary) return true;
                         if (ready && !Native.SameDesktop(capturedDesktop, Native.AttachedDesktopName))
                         {
+                            source.Reset();
                             previous = null;
                             int mon;
                             lock (StateLock) mon = currentMonitor;
@@ -918,8 +921,16 @@ internal static class DesktopHost
                             return false;
                         }
                     }
+                    if (ready && monitorCheck.ElapsedMilliseconds >= 1000)
+                    {
+                        bool changed;
+                        ready = RefreshCaptureBounds(out changed);
+                        monitorCheck.Restart();
+                        if (changed) break;
+                    }
                     if (!ready)
                     {
+                        source.Reset();
                         if (Native.SecureDesktopMode && Native.ConsoleState() == SessionService.ConsoleUnlocked)
                             Native.LogInputFailure("Secure capture thread could not attach: " + Native.GetLastAttachFailure());
                         Volatile.Write(ref lastFrameDesktop, null);
@@ -933,14 +944,22 @@ internal static class DesktopHost
                         Stop.WaitOne(1000);
                         continue;
                     }
-                    try { grab.CopyFromScreen(activeBounds.Location, Point.Empty, activeBounds.Size, CopyPixelOperation.SourceCopy); }
+                    bool ordinaryDesktop = !Native.SecureDesktopMode || Native.SameDesktop(capturedDesktop, "Default");
+                    bool allowDxgi = ordinaryDesktop && Native.InConsoleSession() && privacyCurtain == null;
+                    CaptureUpdate update;
+                    try { update = source.Grab(raw, activeBounds, allowDxgi); }
                     catch (System.ComponentModel.Win32Exception)
                     {
                         if (!Native.SecureDesktopMode && Native.InputAllowed()) throw;
                         Stop.WaitOne(100); // desktop switch in progress (lock/unlock)
                         continue;
                     }
-                    if (!Native.InputAllowed()) continue;
+                    if (!Native.InputAllowed())
+                    {
+                        source.Reset();
+                        previous = null;
+                        continue;
+                    }
                     waitForOrdinaryCapture = false;
 
                     bool sendCursorSeed = localCursor && previous == null;
@@ -950,20 +969,32 @@ internal static class DesktopHost
                     {
                         seedInside = Native.GetCursorPos(out seedPointer) && activeBounds.Contains(seedPointer);
                     }
-                    else if (!localCursor)
+                    Point? cursor = null;
+                    if (!localCursor && source.DrawCursor)
                     {
                         Point pointer;
                         if (Native.GetCursorPos(out pointer) && activeBounds.Contains(pointer))
-                            Cursors.Arrow.Draw(grab, new Rectangle(pointer.X - activeBounds.Left, pointer.Y - activeBounds.Top, 18, 22));
+                            cursor = new Point(pointer.X - activeBounds.Left, pointer.Y - activeBounds.Top);
                     }
 
-                    resize.DrawImage(raw, new Rectangle(0, 0, width, height));
-                    packet.Position = 0;
-                    packet.SetLength(0);
-                    scaled.Save(packet, codec, parameters);
-                    byte[] frame = packet.ToArray();
-                    if ((previous == null || lastSent.ElapsedMilliseconds >= 1100 || !previous.SequenceEqual(frame)) &&
-                        (!Native.SecureDesktopMode || Native.InputAllowed()))
+                    byte[] frame = previous;
+                    if (previous == null || update == CaptureUpdate.Updated || cursor != renderedCursor)
+                    {
+                        resize.DrawImage(raw, new Rectangle(0, 0, width, height));
+                        if (cursor.HasValue)
+                        {
+                            Point tip = cursor.Value;
+                            Cursors.Arrow.DrawStretched(resize, new Rectangle(
+                                (int)(tip.X * scale), (int)(tip.Y * scale),
+                                Math.Max(1, (int)(18 * scale)), Math.Max(1, (int)(22 * scale))));
+                        }
+                        packet.SetLength(0);
+                        scaled.Save(packet, codec, parameters);
+                        frame = packet.ToArray();
+                        renderedCursor = cursor;
+                    }
+                    if ((previous == null || lastSent.ElapsedMilliseconds >= 1100 ||
+                        (!Object.ReferenceEquals(frame, previous) && !previous.SequenceEqual(frame))) && Native.InputAllowed())
                     {
                         lock (StreamLock)
                         {
@@ -988,6 +1019,27 @@ internal static class DesktopHost
             }
         }
         return false;
+    }
+
+    private static bool RefreshCaptureBounds(out bool changed)
+    {
+        int monitor;
+        lock (StateLock) monitor = currentMonitor;
+        Rectangle updated;
+        changed = false;
+        if (!TryResolveMonitorBounds(monitor, out updated)) return false;
+        lock (StateLock)
+        {
+            if (monitor == currentMonitor && updated != bounds)
+            {
+                bounds = updated;
+                configChanged = true;
+                changed = true;
+            }
+        }
+        if (changed)
+            EmitControlEvent(new { type = "monitor-changed", monitor = monitor, width = updated.Width, height = updated.Height });
+        return true;
     }
 
     private static void HandleControlMessage(Dictionary<string, object> control)
