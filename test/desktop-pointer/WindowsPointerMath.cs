@@ -16,6 +16,7 @@ internal static class WindowsPointerMath
         Equal(DesktopHost.MapCoordinate(0.5,20,1),20);
         AbsoluteInputLandsOnTheRequestedPixel();
         ZoomedViewCropsTheMonitor();
+        SwitchableWindowsFollowAltTab();
     }
 
     // Windows turns absolute input back into a pixel as value * size / 65536.
@@ -31,6 +32,17 @@ internal static class WindowsPointerMath
                 }
         Equal(DesktopHost.Native.AbsoluteAxis(-50, 0, 1920), 0);
         Equal(DesktopHost.Native.AbsoluteAxis(5000, 0, 1920), DesktopHost.Native.AbsoluteAxis(1919, 0, 1920));
+    }
+
+    private static void SwitchableWindowsFollowAltTab()
+    {
+        if (!TaskWindows.Switchable(true, 0, false, false, "Notepad")) throw new Exception("plain window hidden");
+        if (TaskWindows.Switchable(true, 0x80, false, false, "Tool")) throw new Exception("tool window listed");
+        if (TaskWindows.Switchable(true, 0, false, true, "Owned dialog")) throw new Exception("owned window listed");
+        if (!TaskWindows.Switchable(true, 0x40000 | 0x80, false, true, "App window")) throw new Exception("app window hidden");
+        if (TaskWindows.Switchable(true, 0, true, false, "Cloaked")) throw new Exception("cloaked window listed");
+        if (TaskWindows.Switchable(false, 0, false, false, "Hidden")) throw new Exception("hidden window listed");
+        if (TaskWindows.Switchable(true, 0, false, false, " ")) throw new Exception("untitled window listed");
     }
 
     private static void ZoomedViewCropsTheMonitor()

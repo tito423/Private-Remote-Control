@@ -142,7 +142,7 @@ internal static class TaskRules
     {
         switch (command)
         {
-            case "task-windows": case "task-apps": case "task-start":
+            case "task-windows": case "task-window-list": case "task-window-set": case "task-apps": case "task-start":
             case "task-startup-get": case "task-startup-set": case "theme-get": case "theme-set": return true;
             default: return false;
         }
@@ -163,7 +163,7 @@ internal static class TaskRules
     {
         switch (command)
         {
-            case "task-start": case "task-startup-set": case "theme-set": case "task-kill":
+            case "task-start": case "task-window-set": case "task-startup-set": case "theme-set": case "task-kill":
             case "task-priority": case "task-services-set": case "task-rollback-set": case "task-startup-machine-set": return true;
             default: return false;
         }

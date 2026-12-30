@@ -15,6 +15,9 @@ internal static class TaskOwner
         switch (command)
         {
             case "task-windows": return Windows();
+            case "task-window-list": return TaskWindows.List();
+            case "task-window-set":
+                return TaskWindows.Change(input.Line("id", 20), input.Choice("action", TaskWindows.Actions));
             case "task-apps": return Apps();
             case "task-start": return Start(input);
             case "task-startup-get": return new { items = StartupItems().Select(row => row.Reply()).ToArray() };

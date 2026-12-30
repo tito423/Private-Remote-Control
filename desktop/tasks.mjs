@@ -29,11 +29,12 @@ export function taskError(category) {
 }
 
 export const isTaskPath = (pathname) => pathname === '/api/desktop/theme' || pathname.startsWith('/api/desktop/tasks/')
-export const ownerTaskCommands = new Set(['task-start', 'task-windows', 'task-apps',
+export const ownerTaskCommands = new Set(['task-start', 'task-windows', 'task-window-list', 'task-window-set', 'task-apps',
   'task-startup-get', 'task-startup-set', 'theme-get', 'theme-set'])
 
 const priorities = ['idle', 'below', 'normal', 'above', 'high']
 const serviceActions = ['start', 'stop', 'restart']
+export const windowActions = ['focus', 'minimize', 'maximize', 'restore', 'close']
 const singleLine = (value, limit) => typeof value === 'string' && value.length <= limit && !/[\x00\r\n\u2028\u2029]/u.test(value)
 const risk = ({ acceptRisk }) => acceptRisk === true ? { acceptRisk: true } : {}
 
@@ -66,6 +67,10 @@ const writes = {
     if (!singleLine(name, 256) || !name.trim() || !serviceActions.includes(action) ||
         confirm !== true) throw taskError('invalid')
     return { name, action, confirm, ...risk({ acceptRisk }) }
+  },
+  window({ id, action }) {
+    if (typeof id !== 'string' || !/^[1-9][0-9]{0,18}$/.test(id) || !windowActions.includes(action)) throw taskError('invalid')
+    return { id, action }
   },
   rollback({ rollbackId, action }) {
     if (typeof rollbackId !== 'string' || !/^[0-9a-f]{32}$/.test(rollbackId) ||
@@ -127,6 +132,7 @@ export function makeTasks(run, testMode) {
     startup: () => run('task-startup-get'),
     services: () => run('task-services-get'),
     rollback: () => run('task-rollback-get'),
+    window: () => run('task-window-list'),
   }
 
   const fixture = testMode ? makeTaskFixture() : null
@@ -159,6 +165,10 @@ function makeTaskFixture() {
     processRow(902, 4, 'tailscaled.exe', { kind: 'background', guard: 'connection' }),
   ]
   const items = [{ id: 'fixture-notepad', name: 'Notepad', command: 'notepad.exe', location: 'HKCU Run', enabled: true }]
+  const windows = [
+    { id: '1001', title: 'Windows PowerShell', process: 'powershell', state: 'normal', foreground: true },
+    { id: '1002', title: 'Notepad', process: 'notepad', state: 'minimized', foreground: false },
+  ]
   const services = [
     ['Tailscale', 'Tailscale', 'connection', 'auto'],
     ['PrivateRemoteControlServer', 'Private Remote Control', 'connection', 'auto'],
@@ -194,6 +204,7 @@ function makeTaskFixture() {
     startup: () => ({ items }),
     services: () => ({ services: services.map((row) => ({ ...row, guard: row.canStop ? row.guard : 'critical' })) }),
     rollback: () => ({ rollbacks: [...pending.values()].map(({ rollbackId, rollbackAt }) => ({ rollbackId, rollbackAt })) }),
+    window: () => ({ windows }),
   }
   return {
     read: (action) => reads[action](),
@@ -202,6 +213,13 @@ function makeTaskFixture() {
         if (!processes.some(({ pid }) => pid === 5678))
           processes.push(processRow(5678, 900, 'notepad.exe', { title: 'Notepad', kind: 'app' }))
         return { ok: true, pid: 5678 }
+      }
+      if (action === 'window') {
+        const index = windows.findIndex(({ id }) => id === input.id)
+        if (index < 0) throw taskError('not-found')
+        if (input.action === 'close') windows.splice(index, 1)
+        else windows[index].state = { minimize: 'minimized', maximize: 'maximized' }[input.action] ?? 'normal'
+        return { ok: true }
       }
       if (action === 'rollback') {
         const rollback = pending.get(input.rollbackId)

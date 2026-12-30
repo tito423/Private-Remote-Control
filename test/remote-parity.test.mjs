@@ -109,6 +109,7 @@ test('Task Manager and theme require trusted device signatures without a screen 
   const paths = [
     ['GET', 'tasks/processes'], ['GET', 'tasks/apps'], ['GET', 'tasks/performance'],
     ['GET', 'tasks/startup'], ['GET', 'tasks/services'], ['GET', 'tasks/rollback'], ['GET', 'theme'],
+    ['GET', 'tasks/window'], ['POST', 'tasks/window'],
     ['POST', 'tasks/kill'], ['POST', 'tasks/priority'], ['POST', 'tasks/start'],
     ['POST', 'tasks/startup'], ['POST', 'tasks/services'], ['POST', 'tasks/rollback'], ['POST', 'theme'],
   ]
@@ -171,6 +172,15 @@ test('Task Manager fixture covers every route, bilingual errors, and safety-retu
   assert.deepEqual(await post('theme', { mode: 'toggle' }), { ok: true, apps: 'dark', system: 'dark' })
   assert.deepEqual(await post('theme', { mode: 'light' }), { ok: true, apps: 'light', system: 'light' })
   assert.deepEqual(await post('tasks/start', { command: 'notepad', arguments: '', admin: false }), { ok: true, pid: 5678 })
+  const { windows } = await get('tasks/window')
+  assert.deepEqual(Object.keys(windows[0]).sort(), ['foreground', 'id', 'process', 'state', 'title'])
+  assert.deepEqual(await post('tasks/window', { id: windows[1].id, action: 'restore' }), { ok: true })
+  assert.equal((await get('tasks/window')).windows[1].state, 'normal')
+  await post('tasks/window', { id: windows[1].id, action: 'delete' }, 400, 'invalid')
+  await post('tasks/window', { id: '0x10', action: 'focus' }, 400, 'invalid')
+  await post('tasks/window', { id: '999999', action: 'focus' }, 404, 'not-found')
+  assert.deepEqual(await post('tasks/window', { id: windows[1].id, action: 'close' }), { ok: true })
+  assert.equal((await get('tasks/window')).windows.length, 1)
   const chrome = { pid: 1234, name: 'CHROME.EXE', confirm: true }
   assert.deepEqual(await post('tasks/priority', { ...chrome, priority: 'above' }), { ok: true })
   await post('tasks/kill', { ...chrome, name: 'notepad.exe', tree: true }, 409, 'name-mismatch')
