@@ -44,6 +44,7 @@ internal static class WindowsDesktopDecision
         LongMixedArabicEnglishMultiLineTextIsExactAndPaced();
         PartialSendInputIsRetriedWithoutDuplicates();
         StopBarFolds();
+        DesktopCaptureFallback();
         Expect(SessionService.ConsoleLocked, "Default", false);
         Expect(SessionService.ConsoleLocked, "Winlogon", true);
         Expect(SessionService.ConsoleUnlocked, "Winlogon", true);
@@ -89,6 +90,82 @@ internal static class WindowsDesktopDecision
         DefaultTextPreservesUnicode();
         MonitorBoundsResolutionNeverBlocksSetThreadDesktop();
     }
+
+    private sealed class TestDuplication : IDesktopDuplication
+    {
+        internal CaptureUpdate Next;
+        internal bool LoseAccess, Disposed;
+        public bool DrawCursor { get { return false; } }
+
+        public CaptureUpdate Read(Bitmap target, uint timeout)
+        {
+            if (LoseAccess) throw new COMException("test access lost", unchecked((int)0x887A0026));
+            if (Next == CaptureUpdate.Updated) target.SetPixel(0, 0, Color.Blue);
+            return Next;
+        }
+
+        public void Dispose() { Disposed = true; }
+    }
+
+    private static void DesktopCaptureFallback()
+    {
+        long clock = 0;
+        int opens = 0;
+        int copies = 0;
+        var first = new TestDuplication { Next = CaptureUpdate.Pending };
+        var replacement = new TestDuplication { Next = CaptureUpdate.Updated };
+        var area = new Rectangle(-2, 4, 2, 2);
+        var shifted = new Rectangle(2, 4, 2, 2);
+        using (var bitmap = new Bitmap(2, 2, System.Drawing.Imaging.PixelFormat.Format32bppRgb))
+        using (var capture = new DesktopCapture(
+            bounds =>
+            {
+                opens++;
+                if (bounds == shifted) throw new NotSupportedException();
+                if (opens == 1) return first;
+                return replacement;
+            },
+            (frame, bounds) => { copies++; frame.SetPixel(0, 0, Color.Green); },
+            () => clock))
+        {
+            capture.Grab(bitmap, area, false);
+            Check(opens == 0 && copies == 1 && capture.DrawCursor, "secure/ineligible desktop uses GDI only");
+            capture.Grab(bitmap, area, true);
+            Check(opens == 1 && copies == 2 && !first.Disposed && bitmap.GetPixel(0, 0).ToArgb() == Color.Green.ToArgb(),
+                "DXGI first-frame timeout immediately produces current GDI pixels");
+            first.Next = CaptureUpdate.Updated;
+            Check(capture.Grab(bitmap, area, true) == CaptureUpdate.Updated &&
+                bitmap.GetPixel(0, 0).ToArgb() == Color.Blue.ToArgb() && !capture.DrawCursor, "DXGI replaces GDI once ready");
+            first.Next = CaptureUpdate.Unchanged;
+            Check(capture.Grab(bitmap, area, true) == CaptureUpdate.Unchanged && copies == 2,
+                "normal DXGI timeout retains the valid frame");
+            first.LoseAccess = true;
+            capture.Grab(bitmap, area, true);
+            Check(copies == 3 && first.Disposed && bitmap.GetPixel(0, 0).ToArgb() == Color.Green.ToArgb(),
+                "DXGI access loss disposes stale pixels and falls back in the same call");
+            clock = 1999;
+            capture.Grab(bitmap, area, true);
+            Check(opens == 1 && copies == 4, "failed duplication is not recreated every frame");
+            clock = 2000;
+            capture.Grab(bitmap, area, true);
+            Check(opens == 2 && copies == 4, "DXGI reopens after the retry interval");
+            capture.Grab(bitmap, shifted, true);
+            Check(opens == 3 && replacement.Disposed && copies == 5, "monitor change discards the old duplication");
+            clock += 10000;
+            capture.Grab(bitmap, shifted, true);
+            Check(opens == 3 && copies == 6, "unsupported topology stays on GDI until the next valid display");
+        }
+
+        var ready = new TestDuplication { Next = CaptureUpdate.Updated };
+        using (var bitmap = new Bitmap(2, 2))
+        using (var capture = new DesktopCapture(_ => ready, (_, __) => { }, () => clock))
+        {
+            capture.Grab(bitmap, area, true);
+            capture.Grab(bitmap, area, false);
+            Check(ready.Disposed, "protected desktop or privacy curtain clears any ordinary desktop duplication");
+        }
+    }
+
 
     private static void OwnerOperationDecisions()
     {
