@@ -112,6 +112,11 @@ Fields that Windows cannot give are `null`, never invented.
   carried out by the safety-return task below (stop, then start for restart).
 
 ## Safety return (rollback) for `connection` actions
+- The safety net itself must stay alive: `Schedule` (Task Scheduler) and every service it depends on
+  (transitively) are `critical` for **stop** («دي اللي بترجّعلك الاتصال — إيقافها من بعيد يقفل عليك»), while
+  **restart** of them stays allowed (the server does stop+start itself and verifies it is running again).
+- Any other case where an allowed action would disable the safety return: treat it the same way (stop refused,
+  restart allowed), list it in the report, and continue — do not stop the work for it.
 - Before acting, the server records what was running in the connection service set, then creates a ONE-SHOT
   Windows scheduled task running as SYSTEM, due in 120 s, that starts again every one of those services that is
   stopped (and for a PRC restart: stops then starts them). It must survive the death of the PRC server itself and
