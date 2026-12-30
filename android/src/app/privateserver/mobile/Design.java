@@ -326,6 +326,25 @@ final class Design {
             case "close":
                 canvas.drawLine(6,6,18,18,paint); canvas.drawLine(18,6,6,18,paint);
                 break;
+            case "tasks":
+                canvas.drawRoundRect(3,4,21,20,2.5f,2.5f,paint);
+                poly(canvas, paint, 5.5f,13, 8.5f,13, 10.5f,8.5f, 13.5f,15.5f, 15.5f,11, 18.5f,11);
+                break;
+            case "moon":
+                Path moon = new Path();
+                moon.addArc(5,4,19,20,20,250);
+                moon.quadTo(11,14,17.8f,14.8f);
+                canvas.drawPath(moon, paint);
+                break;
+            case "sun":
+                canvas.drawCircle(12,12,4,paint);
+                for (int ray = 0; ray < 8; ray++) {
+                    canvas.save();
+                    canvas.rotate(ray * 45, 12, 12);
+                    canvas.drawLine(12, 3, 12, 5.5f, paint);
+                    canvas.restore();
+                }
+                break;
             default:
                 poly(canvas, paint, 6,3, 14,3, 19,8, 19,21, 6,21, 6,3);
                 poly(canvas, paint, 14,3, 14,8, 19,8);

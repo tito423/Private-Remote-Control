@@ -145,6 +145,9 @@ public final class DesktopActivity extends LocalizedActivity {
     private boolean autoQuality = true;
     private boolean flushScheduled, sending, stopped, locked, fullscreen, viewOnly;
     private boolean deviceTrusted = false;
+    private String laptopThemeMode = "";
+    private int laptopThemeRevision;
+    private boolean togglingLaptopTheme = false;
     private boolean clipboardSyncEnabled = false;
     private boolean clipboardToggledExplicitly = false;
     private boolean audioEnabled = false;
@@ -820,40 +823,99 @@ public final class DesktopActivity extends LocalizedActivity {
     private void displayOptions() {
         String title = surface != null && surface.zoom > 1f
             ? getString(R.string.session_options_zoom, Math.round(surface.zoom * 100)) : getString(R.string.session_options);
-        String[] options = {
-            getString(R.string.zoom_in),
-            getString(R.string.zoom_out),
-            getString(R.string.fit_screen),
-            getString(R.string.fullscreen),
-            viewOnly ? getString(R.string.enable_control) : getString(R.string.view_only_disable_input),
-            showStats ? getString(R.string.hide_statistics) : getString(R.string.show_statistics),
-            privacyActive ? getString(R.string.disable_privacy) : getString(R.string.enable_privacy),
-            lockOnEnd ? getString(R.string.disable_lock_on_exit) : getString(R.string.lock_on_exit),
-            getString(R.string.lock_computer_now),
-            getString(R.string.send_text_to_computer),
-            getString(R.string.session_history),
-            getString(R.string.restart_computer),
-            getString(R.string.shut_down_computer),
-            getString(R.string.reconnect),
-        };
-        new AlertDialog.Builder(this).setTitle(title).setItems(options, (dialog, index) -> {
-            switch (index) {
-                case 0: surface.zoomBy(1.35f); break;
-                case 1: surface.zoomBy(1 / 1.35f); break;
-                case 2: surface.fit(); break;
-                case 3: fullscreen(true); break;
-                case 4: toggleViewOnly(); break;
-                case 5: toggleStatsOverlay(); break;
-                case 6: togglePrivacyMode(); break;
-                case 7: toggleLockOnEnd(); break;
-                case 8: sendLockNow(); break;
-                case 9: showChatDialog(); break;
-                case 10: showSessionHistory(); break;
-                case 11: confirmRemoteRestart(); break;
-                case 12: confirmRemoteShutdown(); break;
-                case 13: reconnectNow(); break;
+        List<String> labels = new ArrayList<>();
+        List<Runnable> actions = new ArrayList<>();
+        labels.add(getString(R.string.zoom_in)); actions.add(() -> surface.zoomBy(1.35f));
+        labels.add(getString(R.string.zoom_out)); actions.add(() -> surface.zoomBy(1 / 1.35f));
+        labels.add(getString(R.string.fit_screen)); actions.add(() -> surface.fit());
+        labels.add(getString(R.string.fullscreen)); actions.add(() -> fullscreen(true));
+        labels.add(viewOnly ? getString(R.string.enable_control) : getString(R.string.view_only_disable_input));
+        actions.add(this::toggleViewOnly);
+        labels.add(showStats ? getString(R.string.hide_statistics) : getString(R.string.show_statistics));
+        actions.add(this::toggleStatsOverlay);
+        labels.add(privacyActive ? getString(R.string.disable_privacy) : getString(R.string.enable_privacy));
+        actions.add(this::togglePrivacyMode);
+        labels.add(lockOnEnd ? getString(R.string.disable_lock_on_exit) : getString(R.string.lock_on_exit));
+        actions.add(this::toggleLockOnEnd);
+        labels.add(getString(R.string.lock_computer_now)); actions.add(this::sendLockNow);
+        if (deviceTrusted && remote != null) {
+            labels.add(getString(R.string.task_manager));
+            actions.add(() -> startActivity(TaskManagerActivity.intent(this, remote.base)));
+            labels.add(laptopThemeMenuLabel());
+            actions.add(this::toggleLaptopTheme);
+        }
+        labels.add(getString(R.string.send_text_to_computer)); actions.add(this::showChatDialog);
+        labels.add(getString(R.string.session_history)); actions.add(this::showSessionHistory);
+        labels.add(getString(R.string.restart_computer)); actions.add(this::confirmRemoteRestart);
+        labels.add(getString(R.string.shut_down_computer)); actions.add(this::confirmRemoteShutdown);
+        labels.add(getString(R.string.reconnect)); actions.add(this::reconnectNow);
+        new AlertDialog.Builder(this).setTitle(title)
+            .setItems(labels.toArray(new String[0]), (dialog, index) -> actions.get(index).run())
+            .show();
+    }
+
+    private String laptopThemeMenuLabel() {
+        if (TasksApi.MODE_DARK.equals(laptopThemeMode)) {
+            return getString(R.string.laptop_theme_menu_state, getString(R.string.laptop_theme_dark));
+        }
+        if (TasksApi.MODE_LIGHT.equals(laptopThemeMode)) {
+            return getString(R.string.laptop_theme_menu_state, getString(R.string.laptop_theme_light));
+        }
+        return getString(R.string.laptop_theme_tile_label);
+    }
+
+    private void fetchLaptopTheme() {
+        if (!deviceTrusted || remote == null || togglingLaptopTheme || AppLock.locked(this)) return;
+        Remote target = remote;
+        int revision = ++laptopThemeRevision;
+        if (laptopThemeMode.isEmpty()) laptopThemeMode = AppSettings.laptopTheme(target.base);
+        network.execute(() -> {
+            try {
+                TasksApi.ThemeState state = new TasksApi(target).getTheme();
+                ui.post(() -> {
+                    if (!currentThemeRequest(target, revision) || !state.isKnown()) return;
+                    applyLaptopTheme(target, state);
+                });
+            } catch (Exception ignored) {
+                // Keep the cached label if the laptop cannot report its theme.
             }
-        }).show();
+        });
+    }
+
+    private void toggleLaptopTheme() {
+        if (!deviceTrusted || remote == null || AppLock.locked(this)) return;
+        if (togglingLaptopTheme) return;
+        togglingLaptopTheme = true;
+        Remote target = remote;
+        int revision = ++laptopThemeRevision;
+        network.execute(() -> {
+            try {
+                TasksApi.ThemeState state = new TasksApi(target).toggleTheme();
+                ui.post(() -> {
+                    togglingLaptopTheme = false;
+                    if (!currentThemeRequest(target, revision)) return;
+                    applyLaptopTheme(target, state);
+                    toast(getString(state.isDark()
+                        ? R.string.laptop_theme_switched_dark : R.string.laptop_theme_switched_light));
+                });
+            } catch (Exception error) {
+                ui.post(() -> {
+                    togglingLaptopTheme = false;
+                    if (currentThemeRequest(target, revision)) toast(Remote.explain(this, error));
+                });
+            }
+        });
+    }
+
+    private boolean currentThemeRequest(Remote target, int revision) {
+        return !isFinishing() && !isDestroyed() && remote != null && target.base.equals(remote.base)
+            && revision == laptopThemeRevision;
+    }
+
+    private void applyLaptopTheme(Remote target, TasksApi.ThemeState state) {
+        laptopThemeMode = state.apps;
+        AppSettings.laptopTheme(target.base, state.apps);
+        LaptopThemeTile.requestRefresh(this);
     }
 
     private void toggleStatsOverlay() {
@@ -1830,6 +1892,7 @@ public final class DesktopActivity extends LocalizedActivity {
                         deviceTrusted = trusted;
                         if (!clipboardToggledExplicitly) clipboardSyncEnabled = deviceTrusted;
                         updateToggleButtons();
+                        if (deviceTrusted) fetchLaptopTheme();
                     });
                 } catch (AppError | AppError.ServerResponse ignored) {
                 } catch (IOException unreachable) {
@@ -1942,6 +2005,7 @@ public final class DesktopActivity extends LocalizedActivity {
                     hasConnectedOnce = true;
                     deviceTrusted = headerTrusted;
                     clipboardSyncEnabled = headerClip;
+                    if (deviceTrusted) fetchLaptopTheme();
                     if (headerViewOnly != null) viewOnly = "1".equals(headerViewOnly);
                     if (lease != null && token != null) {
                         resumeSession = ticket;

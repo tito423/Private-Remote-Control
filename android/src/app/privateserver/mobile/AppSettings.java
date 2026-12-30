@@ -151,6 +151,17 @@ final class AppSettings {
     static String theme() { return app == null ? DARK : prefs().getString("theme", DARK); }
     static void theme(String value) { prefs().edit().putString("theme", value).apply(); }
 
+    static String laptopTheme(String address) {
+        if (app == null || address == null || address.isEmpty()) return "";
+        return prefs().getString("laptop-theme:" + address, "");
+    }
+
+    static void laptopTheme(String address, String mode) {
+        if (app == null || address == null || address.isEmpty()) return;
+        String clean = "dark".equals(mode) || "light".equals(mode) ? mode : "";
+        prefs().edit().putString("laptop-theme:" + address, clean).apply();
+    }
+
     /** Reconnect by itself when the network comes back or the app returns to the front. */
     static boolean autoReconnect() { return app == null || prefs().getBoolean("autoReconnect", true); }
     static void autoReconnect(boolean value) { prefs().edit().putBoolean("autoReconnect", value).apply(); }
