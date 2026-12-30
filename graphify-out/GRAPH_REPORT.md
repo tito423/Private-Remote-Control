@@ -1,7 +1,7 @@
 # Graph Report - Private Remote Control - GitHub  (2026-12-30)
 
 ## Corpus Check
-- 221 files · ~271,938 words
+- 221 files · ~273,364 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 32 file(s) not represented in the graph (top: .xml 16, .cmd 4, (none) 3)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `5d71f80d`
+- Built from commit: `72bfc103`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -582,7 +582,7 @@ Cohesion: 0.54
 Nodes (8): fixture(), call(), decide(), frame(), open(), register(), request(), stop()
 
 ## Knowledge Gaps
-- **180 isolated node(s):** `PASSWORD`, `PATTERN`, `UNLOCK`, `CONFIRM`, `NEW_PASSWORD` (+175 more)
+- **180 isolated node(s):** `PASSWORD`, `PATTERN`, `ALWAYS`, `AUTO`, `OFF` (+175 more)
   These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 728 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
 - **85 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
@@ -590,16 +590,16 @@ Nodes (8): fixture(), call(), decide(), frame(), open(), register(), request(), 
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `Verified Root Causes` connect `DeviceIdentity` to `ServerResponse`?**
-  _High betweenness centrality (0.211) - this node is a cross-community bridge._
-- **What connects `PASSWORD`, `PATTERN`, `UNLOCK` to the rest of the system?**
+  _High betweenness centrality (0.189) - this node is a cross-community bridge._
+- **What connects `PASSWORD`, `PATTERN`, `ALWAYS` to the rest of the system?**
   _180 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `SessionService` be split into smaller, more focused modules?**
   _Cohesion score 0.12307692307692308 - nodes in this community are weakly interconnected._
 - **Why does `protectLocalState()` connect `ServerResponse` to `DeviceIdentity`?**
-  _High betweenness centrality (0.210) - this node is a cross-community bridge._
+  _High betweenness centrality (0.188) - this node is a cross-community bridge._
 - **Should `SessionService.ServeOperation` be split into smaller, more focused modules?**
   _Cohesion score 0.13963963963963963 - nodes in this community are weakly interconnected._
 - **Why does `DeviceIdentity` connect `DeviceIdentity` to `SavedServerEntry`, `HostBridge`, `system_io`, `MainWindow`, `ActivationWaiter`, `PinnedTlsClient`?**
-  _High betweenness centrality (0.140) - this node is a cross-community bridge._
+  _High betweenness centrality (0.113) - this node is a cross-community bridge._
 - **Should `HostBridge` be split into smaller, more focused modules?**
   _Cohesion score 0.13008989952406133 - nodes in this community are weakly interconnected._

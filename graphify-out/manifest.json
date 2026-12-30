@@ -1537,5 +1537,11 @@
     "seen": 1798641347.7513437,
     "ast_hash": "de3ba122254e8c3836e846fdee0d4667",
     "semantic_hash": ""
+  },
+  "docs/briefs/PRC-260-CONTRACT.md": {
+    "mtime": 1798649278.146138,
+    "seen": 1798649311.7090635,
+    "ast_hash": "6cf7fb557e905719fc8b04d8d979c2fa",
+    "semantic_hash": ""
   }
 }

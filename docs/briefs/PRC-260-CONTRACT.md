@@ -110,19 +110,12 @@ Enforcement (server.mjs, task-routes.mjs, phone relay untouched):
 `stateCheck` in `/admin/security` reads the ACL of the state folder (`icacls`, no change) and reports `{ ok, path, unexpected: [principals] }`. It is `ok` when only SYSTEM, Administrators and the installing owner account have access. Shown in the Windows app. Read-only: it changes nothing, and `protectPath` stays as it is.
 
 ## 7. Themes (Android app + Windows app)
-
-- Modes: «حسب النظام» (default), «فاتح», «داكن», «أسود AMOLED».
-- Accents: the current accent stays the default, plus four more, five in all.
-- Android:
-  - stored in `AppSettings`, applied by `Design.java` to every screen;
-  - changing the theme recreates open activities;
-  - status and navigation bar colours follow the theme;
-  - the remote desktop canvas keeps its black background.
-- Windows app (`windows-app/PrivateServer.App/wwwroot`):
-  - CSS variables for the same modes and accents, with a picker in its settings;
-  - saved and applied before first paint, with no white flash;
-  - «حسب النظام» follows `prefers-color-scheme`.
-- Contrast: body text at least 4.5:1 in every mode and accent.
+Already shipped (checked 2026-12-30 in `Design.java` `THEMES`, `AppSettings.theme()`, `wwwroot/tokens.css`): system / light / dark plus ten named colour themes on both apps. 2.6.0 adds only what is missing:
+- **AMOLED mode** `amoled`: the dark palette with true black (`#000000`) page/background, near-black surfaces (raised layers stay distinguishable: surface ≈ `#0A0A0A`, raised ≈ `#141414`, line ≈ `#262626`), same text/accent contrast rules. Label «أسود (AMOLED)».
+- **Accent choice** for the plain modes (system, light, dark, amoled): five accents — the current lime (default, unchanged look), sky, gold, lavender, pink, taken from the existing palette colours. Named themes keep their own accent; the accent picker is hidden or disabled while a named theme is selected. Text on the accent picks whichever of page/ink reads at 4.5:1 or more (reuse `Design.contrast`).
+- Android: stored in `AppSettings` (`theme` gains `amoled`; new `accent` key, default `lime`), applied in `Design.java`, picker in the existing theme settings UI, activities recreate on change, status/navigation bars follow.
+- Windows app: `[data-theme="amoled"]` in `tokens.css`, `data-accent` attribute overriding the `--lime*` variables for plain modes, picker next to the existing theme picker in `app.js`/`index.html`, saved the same way the theme is saved today, applied before first paint.
+- Strings in Modern Standard Arabic (and English in `values-en` / `i18n.js`).
 
 ## 8. Done for every brief
 
