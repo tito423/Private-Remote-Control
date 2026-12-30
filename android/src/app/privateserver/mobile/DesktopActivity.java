@@ -53,6 +53,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
@@ -84,6 +85,8 @@ public final class DesktopActivity extends LocalizedActivity {
     private static final String SERVER_DENIED = "رفض";
     private static final String SERVER_VIEW_ONLY = "العرض فقط";
     private static final int MAX_CLIPBOARD_TEXT_BYTES = 1024 * 1024;
+    // Modifier bits of the "key" op: Shift=1, Ctrl=2, Alt=4, Win=8 (DesktopHost Chord).
+    private static final int KEY_V = 0x56, MOD_CTRL = 2;
     private static final int MAX_CLIPBOARD_IMAGE_BYTES = 10 * 1024 * 1024;
     private static final int REQ_UNLOCK_USE = 301;
     private static final int REQ_UNLOCK_SAVE = 302;
@@ -114,7 +117,17 @@ public final class DesktopActivity extends LocalizedActivity {
     private final ExecutorService network = Executors.newCachedThreadPool();
     private final ExecutorService clipboardWork = Executors.newSingleThreadExecutor();
     private final ArrayDeque<JSONObject> events = new ArrayDeque<>();
-    private final AtomicReference<Bitmap> nextFrame = new AtomicReference<>();
+    private final AtomicReference<StreamFrame> nextFrame = new AtomicReference<>();
+
+    /** A decoded frame and the part of the laptop monitor it shows (null: the whole monitor). */
+    private static final class StreamFrame {
+        final Bitmap bitmap;
+        final StreamRegion region;
+        StreamFrame(Bitmap bitmap, StreamRegion region) {
+            this.bitmap = bitmap;
+            this.region = region;
+        }
+    }
     private final AtomicInteger framesInWindow = new AtomicInteger();
     private final AtomicLong bytesInWindow = new AtomicLong();
     private final AtomicInteger skippedInWindow = new AtomicInteger();
@@ -662,6 +675,8 @@ public final class DesktopActivity extends LocalizedActivity {
         controls.setPadding(d(4), d(4), d(4), d(4));
         controls.setBackgroundColor(SURFACE);
         controls.addView(action(getString(R.string.keyboard), false, this::showKeyboard));
+        controls.addView(action(getString(R.string.laptop_windows), false, this::showOpenWindows));
+        controls.addView(action(getString(R.string.laptop_terminal), false, this::showTerminal));
         controls.addView(action(getString(R.string.desktop_files), false, this::fileTransferMenu));
         keysButton = action(getString(R.string.keys), false, this::toggleSpecialKeysBar);
         controls.addView(keysButton);
@@ -839,6 +854,8 @@ public final class DesktopActivity extends LocalizedActivity {
         if (deviceTrusted && remote != null) {
             labels.add(getString(R.string.task_manager));
             actions.add(() -> startActivity(TaskManagerActivity.intent(this, remote.base)));
+            labels.add(getString(R.string.laptop_windows_menu)); actions.add(this::showOpenWindows);
+            labels.add(getString(R.string.laptop_terminal_title)); actions.add(this::showTerminal);
             labels.add(laptopThemeMenuLabel());
             actions.add(this::toggleLaptopTheme);
         }
@@ -878,6 +895,74 @@ public final class DesktopActivity extends LocalizedActivity {
                 // Keep the cached label if the laptop cannot report its theme.
             }
         });
+    }
+
+    /** Shells and open windows need a trusted phone, like the Task Manager they are built on. */
+    private LaptopTools laptopTools() {
+        if (!deviceTrusted || remote == null || AppLock.locked(this)) {
+            toast(getString(R.string.laptop_tools_trusted_only));
+            return null;
+        }
+        return new LaptopTools(this, remote, network, ui, this::press);
+    }
+
+    private void showOpenWindows() {
+        LaptopTools tools = laptopTools();
+        if (tools != null) tools.showWindows();
+    }
+
+    private void showTerminal() {
+        LaptopTools tools = laptopTools();
+        if (tools != null) tools.showTerminal();
+    }
+
+    /**
+     * Three-finger tap: the text copied on the phone is pasted where the laptop's cursor is,
+     * through the laptop clipboard (Ctrl+V), so terminals receive it as a paste, not keystrokes.
+     */
+    private void pasteFromPhone() {
+        if (session.isEmpty() || stopped || locked || viewOnly || rdp != null) return;
+        String text = phoneClipboardText();
+        if (text.isEmpty()) {
+            toast(getString(R.string.paste_nothing_copied));
+            return;
+        }
+        if (text.getBytes(StandardCharsets.UTF_8).length > MAX_CLIPBOARD_TEXT_BYTES) {
+            toast(getString(R.string.clipboard_text_too_large));
+            return;
+        }
+        final String pasteSession = session;
+        clipboardWork.execute(() -> {
+            try {
+                if (!deviceTrusted) throw new IllegalStateException("untrusted");
+                postClipboard(pasteSession, Remote.object("kind", "text", "text", text));
+                ui.post(() -> {
+                    if (!pasteSession.equals(session)) return;
+                    press(KEY_V, MOD_CTRL);
+                    toast(getString(R.string.pasted_on_laptop));
+                });
+            } catch (Exception clipboardOff) {
+                // No laptop clipboard for this phone or session: type the text instead (one line only,
+                // so a terminal does not run several commands at once).
+                ui.post(() -> {
+                    if (!pasteSession.equals(session)) return;
+                    if (text.indexOf('\n') >= 0) toast(getString(R.string.paste_needs_clipboard));
+                    else queue(Remote.object("op", "text", "text", text));
+                });
+            }
+        });
+    }
+
+    private String phoneClipboardText() {
+        if (clipboardManager == null || !clipboardManager.hasPrimaryClip()) return "";
+        try {
+            ClipData clip = clipboardManager.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) return "";
+            CharSequence text = clip.getItemAt(0).coerceToText(this);
+            return text == null ? "" : text.toString();
+        } catch (RuntimeException ignored) {
+            return "";
+        }
     }
 
     private void toggleLaptopTheme() {
@@ -2040,6 +2125,7 @@ public final class DesktopActivity extends LocalizedActivity {
                 });
                 try (DataInputStream data = new DataInputStream(connection.getInputStream())) {
                     byte[] frame = new byte[256 * 1024];
+                    StreamRegion region = null; // set by the laptop before the frames it applies to
                     while (id == generation) {
                         int length = data.readInt();
                         lastStreamPacket = SystemClock.elapsedRealtime();
@@ -2054,7 +2140,11 @@ public final class DesktopActivity extends LocalizedActivity {
                             if (jsonLen < 2 || jsonLen > 65536) throw new AppError(R.string.invalid_control_packet);
                             byte[] jsonBuf = new byte[jsonLen];
                             data.readFully(jsonBuf);
-                            if (!phone) handleStreamEvent(id, new String(jsonBuf, StandardCharsets.UTF_8), streamEndEvent);
+                            if (phone) continue;
+                            String eventText = new String(jsonBuf, StandardCharsets.UTF_8);
+                            StreamRegion placed = frameRegion(eventText);
+                            if (placed != null) region = placed;
+                            else handleStreamEvent(id, eventText, streamEndEvent);
                             continue;
                         }
                         if (length == 0) {
@@ -2086,14 +2176,14 @@ public final class DesktopActivity extends LocalizedActivity {
                         Bitmap bitmap = phone ? PhoneViewer.decode(frame, length)
                             : BitmapFactory.decodeByteArray(frame, 0, length);
                         if (bitmap == null) throw new AppError(R.string.cannot_read_screen_image);
-                        if (nextFrame.getAndSet(bitmap) == null) ui.post(() -> {
-                            Bitmap current = nextFrame.getAndSet(null);
+                        if (nextFrame.getAndSet(new StreamFrame(bitmap, region)) == null) ui.post(() -> {
+                            StreamFrame current = nextFrame.getAndSet(null);
                             if (current != null && id == generation && surface != null) {
                                 if (locked) {
                                     locked = false;
                                     status.setText(getString(R.string.screen_connected_live));
                                 }
-                                surface.setFrame(current);
+                                surface.setFrame(current.bitmap, current.region);
                             }
                         });
                         else {
@@ -2123,6 +2213,29 @@ public final class DesktopActivity extends LocalizedActivity {
                 if (connection != null) connection.disconnect();
                 if (streamConnection == connection) streamConnection = null;
             }
+        });
+    }
+
+    /** The region a frame-region event announces, or null for any other event. */
+    private static StreamRegion frameRegion(String jsonText) {
+        try {
+            JSONObject evt = new JSONObject(jsonText);
+            if (!"frame-region".equals(evt.optString("type"))) return null;
+            return StreamRegion.of(evt.optInt("x"), evt.optInt("y"), evt.optInt("width"), evt.optInt("height"),
+                evt.optInt("desktopWidth"), evt.optInt("desktopHeight"));
+        } catch (JSONException error) {
+            return null;
+        }
+    }
+
+    /** Asks the laptop to stream only the zoomed part; an older laptop refuses and keeps whole frames. */
+    private void sendStreamView(double[] view) {
+        if (session.isEmpty() || rdp != null || phoneRelay != null) return;
+        final JSONObject payload = view == null
+            ? Remote.object("session", session, "op", "view", "x", 0d, "y", 0d, "width", 1d, "height", 1d)
+            : Remote.object("session", session, "op", "view", "x", view[0], "y", view[1], "width", view[2], "height", view[3]);
+        network.execute(() -> {
+            try { remote.desktop("POST", "control", key, payload); } catch (Exception ignored) { }
         });
     }
 
@@ -2661,11 +2774,22 @@ public final class DesktopActivity extends LocalizedActivity {
         private static final long TOUCH_LONG_PRESS_MS = 450;
         private static final long QUICK_TAP_MS = 180;
         private static final long FLING_RELEASE_MS = 80;
+        /** Three fingers landing this soon after the first, and lifting this soon, paste from the phone. */
+        private static final long THREE_FINGER_GATHER_MS = 250;
+        private static final long THREE_FINGER_TAP_MS = 450;
         private static final float FLING_DECAY_SECONDS = .18f;
         private enum TwoFinger { UNDECIDED, PINCH, PAN, WHEEL }
 
+        /** Zoom changes are sent at most this often; each one is a small control request. */
+        private static final long VIEW_SYNC_MS = 150;
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         final RectF frameRect = new RectF();
+        final RectF detailRect = new RectF();
+        Bitmap detail;
+        StreamRegion detailRegion;
+        double[] sentView;
+        boolean viewSyncPending, regionsSeen;
+        final Runnable viewSync = this::syncView;
         final Paint cursorPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         final Path arrow = new Path();
         final int touchSlop, doubleTapSlop;
@@ -2678,7 +2802,8 @@ public final class DesktopActivity extends LocalizedActivity {
         float startSpan, lastSpan, focusX, focusY, startFocusX, startFocusY;
         float startOtherX, startOtherY;
         long downAt, tapAt;
-        boolean tracking, dragging, moved, multiTouch, twoFingerTap, longPressed, secondTap, tapPending;
+        boolean tracking, dragging, moved, multiTouch, twoFingerTap, threeFingerTap, longPressed, secondTap, tapPending;
+        float threeFingerX, threeFingerY;
         TwoFinger twoFinger = TwoFinger.UNDECIDED;
         VelocityTracker touchVelocity;
         float touchWheelX, touchWheelY, touchMenuX, touchMenuY;
@@ -2731,12 +2856,33 @@ public final class DesktopActivity extends LocalizedActivity {
             invalidate();
         }
 
-        void setFrame(Bitmap bitmap) {
+        void setFrame(Bitmap bitmap) { setFrame(bitmap, null); }
+
+        void setFrame(Bitmap bitmap, StreamRegion region) {
+            boolean first = frame == null;
             if (bitmap == null) {
                 cancelGesture();
                 discardPendingTap(); // The next picture may show something else under the finger.
+                frame = detail = null;
+                detailRegion = null;
+                sentView = null; // A new stream starts with the whole monitor.
+            } else if (region == null || region.whole()) {
+                frame = bitmap;
+                detail = null;
+                detailRegion = null;
+                // Whole frames while zoomed after the laptop has sent parts: it lost the zoom (new helper).
+                if (regionsSeen && zoom > 1.01f && sentView != null) sentView = null;
+            } else {
+                regionsSeen = true;
+                if (frame == null) frame = blankMonitor(region);
+                if (desktopWidth == 0) {
+                    desktopWidth = region.desktopWidth;
+                    desktopHeight = region.desktopHeight;
+                }
+                detail = bitmap;
+                detailRegion = region;
             }
-            frame = bitmap;
+            if (first && frame != null) sentView = null;
             updateFrameRect();
             syncStatsCursor();
             invalidate();
@@ -2770,6 +2916,30 @@ public final class DesktopActivity extends LocalizedActivity {
             centerY = boundCenter(centerY, getHeight() / height / 2);
             float left = getWidth() / 2f - centerX * width, top = getHeight() / 2f - centerY * height;
             frameRect.set(left, top, left + width, top + height);
+            scheduleViewSync();
+        }
+
+        /** Stands in for the whole monitor until a whole frame arrives, so the geometry is right. */
+        private Bitmap blankMonitor(StreamRegion region) {
+            return Bitmap.createBitmap(Math.max(1, region.desktopWidth / 8), Math.max(1, region.desktopHeight / 8),
+                Bitmap.Config.RGB_565);
+        }
+
+        private void scheduleViewSync() {
+            if (viewSyncPending) return;
+            viewSyncPending = true;
+            postDelayed(viewSync, VIEW_SYNC_MS);
+        }
+
+        /** Tells the laptop which part is on screen, so it sends that part at its own pixels. */
+        private void syncView() {
+            viewSyncPending = false;
+            if (frame == null || frameRect.isEmpty()) return;
+            double[] view = zoom <= 1.01f ? null : StreamRegion.visible(
+                frameRect.left, frameRect.top, frameRect.width(), frameRect.height(), getWidth(), getHeight());
+            if (StreamRegion.sameView(view, sentView)) return;
+            sentView = view;
+            sendStreamView(view);
         }
 
         private float boundCenter(float value, float margin) {
@@ -2811,6 +2981,11 @@ public final class DesktopActivity extends LocalizedActivity {
                 return;
             }
             canvas.drawBitmap(frame, null, frameRect, paint);
+            if (detail != null && detailRegion != null) {
+                float[] place = detailRegion.place(frameRect.left, frameRect.top, frameRect.width(), frameRect.height());
+                detailRect.set(place[0], place[1], place[2], place[3]);
+                canvas.drawBitmap(detail, null, detailRect, paint);
+            }
             if ((localCursor || rdp != null) && !viewOnly) {
                 canvas.save();
                 canvas.clipRect(frameRect);
@@ -2882,6 +3057,7 @@ public final class DesktopActivity extends LocalizedActivity {
 
         /** Ends the gesture in progress. A tap that already finished still clicks. */
         void cancelGesture() {
+            threeFingerTap = false;
             removeCallbacks(longPress);
             stopTouchFling();
             recycleTouchVelocity();
@@ -3170,7 +3346,7 @@ public final class DesktopActivity extends LocalizedActivity {
                     }
                     firstX = lastX = x; firstY = lastY = y;
                     downAt = event.getEventTime();
-                    moved = multiTouch = longPressed = false;
+                    moved = multiTouch = longPressed = threeFingerTap = false;
                     tracking = canPoint() && (pointerMode == PointerMode.MOUSE || frameRect.contains(x, y));
                     secondTap = tracking && tapPending && downAt - tapAt <= ViewConfiguration.getDoubleTapTimeout()
                         && !beyondSlop(x, y, tapFingerX, tapFingerY, doubleTapSlop);
@@ -3202,6 +3378,11 @@ public final class DesktopActivity extends LocalizedActivity {
                         startFocusY = focusY = scrollAt;
                         twoFinger = TwoFinger.UNDECIDED;
                     }
+                    if (event.getPointerCount() == 3) {
+                        threeFingerTap = event.getEventTime() - downAt < THREE_FINGER_GATHER_MS;
+                        threeFingerX = centroid(event, true);
+                        threeFingerY = centroid(event, false);
+                    } else if (event.getPointerCount() > 3) threeFingerTap = false;
                     return true;
                 case MotionEvent.ACTION_POINTER_UP:
                     moveGesture(event);
@@ -3220,15 +3401,18 @@ public final class DesktopActivity extends LocalizedActivity {
                     return true;
                 case MotionEvent.ACTION_MOVE:
                     if (touchVelocity != null) touchVelocity.addMovement(event);
+                    if (threeFingerTap && event.getPointerCount() >= 3 && beyondSlop(centroid(event, true),
+                            centroid(event, false), threeFingerX, threeFingerY, 2 * touchSlop)) threeFingerTap = false;
                     if (!multiTouch) moveSingle(x, y, event.getEventTime());
-                    else if (event.getPointerCount() > 1) moveGesture(event);
+                    else if (event.getPointerCount() > 1 && !threeFingerTap) moveGesture(event);
                     else if (beyondSlop(x, y, lastX, lastY, touchSlop)) twoFingerTap = false;
                     return true;
                 case MotionEvent.ACTION_UP:
                     removeCallbacks(longPress);
                     long elapsed = event.getEventTime() - downAt;
                     if (multiTouch) {
-                        if (twoFingerTap && elapsed < (touch ? TOUCH_LONG_PRESS_MS : LONG_PRESS_MS)
+                        if (threeFingerTap && elapsed < THREE_FINGER_TAP_MS) pasteFromPhone();
+                        else if (twoFingerTap && elapsed < (touch ? TOUCH_LONG_PRESS_MS : LONG_PRESS_MS)
                                 && !beyondSlop(x, y, lastX, lastY, touchSlop)) {
                             if (touch) {
                                 move(touchMenuX, touchMenuY);
@@ -3252,13 +3436,19 @@ public final class DesktopActivity extends LocalizedActivity {
                             }
                         }
                     }
-                    tracking = multiTouch = false;
+                    tracking = multiTouch = threeFingerTap = false;
                     return true;
                 case MotionEvent.ACTION_CANCEL:
                     cancelGesture();
                     return true;
                 default: return true;
             }
+        }
+
+        private float centroid(MotionEvent event, boolean horizontal) {
+            float sum = 0;
+            for (int i = 0; i < event.getPointerCount(); i++) sum += horizontal ? event.getX(i) : event.getY(i);
+            return sum / event.getPointerCount();
         }
 
         @Override public boolean performClick() { super.performClick(); return true; }

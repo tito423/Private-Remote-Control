@@ -255,6 +255,51 @@ final class TasksApi {
         return items;
     }
 
+    // ==================== Open windows ====================
+
+    static final String WINDOW_FOCUS = "focus";
+    static final String WINDOW_MINIMIZE = "minimize";
+    static final String WINDOW_MAXIMIZE = "maximize";
+    static final String WINDOW_RESTORE = "restore";
+    static final String WINDOW_CLOSE = "close";
+    static final String WINDOW_MINIMIZED = "minimized";
+    static final String WINDOW_MAXIMIZED = "maximized";
+
+    /** A window the owner can switch to, in the laptop's Alt+Tab order. */
+    static final class OpenWindow {
+        final String id, title, process, state;
+        final boolean foreground;
+
+        OpenWindow(String id, String title, String process, String state, boolean foreground) {
+            this.id = id;
+            this.title = title;
+            this.process = process;
+            this.state = state;
+            this.foreground = foreground;
+        }
+    }
+
+    List<OpenWindow> getWindows() throws Exception {
+        JSONObject json = new JSONObject(remote.desktop("GET", "tasks/window", null, null));
+        JSONArray arr = json.optJSONArray("windows");
+        List<OpenWindow> items = new ArrayList<>(arr == null ? 0 : arr.length());
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject item = arr.optJSONObject(i);
+                if (item == null) continue;
+                String id = optString(item, "id");
+                if (id.isEmpty()) continue;
+                items.add(new OpenWindow(id, optString(item, "title"), optString(item, "process"),
+                    optString(item, "state"), item.optBoolean("foreground")));
+            }
+        }
+        return items;
+    }
+
+    void changeWindow(String id, String action) throws Exception {
+        remote.desktop("POST", "tasks/window", null, Remote.object("id", id, "action", action));
+    }
+
     // ==================== Performance ====================
 
     static final class CpuInfo {
