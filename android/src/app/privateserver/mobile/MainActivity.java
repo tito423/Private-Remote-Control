@@ -40,7 +40,12 @@ public final class MainActivity extends LocalizedActivity {
     private String address, page = "home", root = "", path = "", search = "", filter = "", status = "";
     private String sortField = "name", sortDir = "asc";
     private boolean connecting, connected, privateRoute, driveReady, desktopReady, searching, gridMode, manualGridChoice;
-    private boolean trustedPhone;
+    private boolean trustedPhone, togglingLaptopTheme;
+    private String laptopThemeMode = "";
+    private LinearLayout laptopThemeButton;
+    private TaskRollbackPanel taskRollbacks;
+    private boolean resumed;
+    private int laptopThemeRevision;
     private JSONArray folders = new JSONArray();
     private final List<JSONObject> currentItems = new ArrayList<>();
     private final List<FastScrollBar.Section> currentSections = new ArrayList<>();
@@ -123,6 +128,8 @@ public final class MainActivity extends LocalizedActivity {
 
     @Override protected void onResume() {
         super.onResume();
+        resumed = true;
+        if (taskRollbacks != null && !AppLock.locked(this)) taskRollbacks.resume();
         UacAlerts.resume(this);
         Transfers.recover(this);
         openFinishedTransfer();
@@ -136,7 +143,14 @@ public final class MainActivity extends LocalizedActivity {
             return;
         }
         if (firstResume) { firstResume = false; return; }
+        if (connected && trustedPhone && !address.isEmpty()) fetchLaptopTheme(address);
         if (!connected && !connecting && !address.isEmpty() && AppSettings.autoReconnect()) connect();
+    }
+
+    @Override protected void onPause() {
+        resumed = false;
+        if (taskRollbacks != null) taskRollbacks.pause();
+        super.onPause();
     }
 
     @Override protected void onSaveInstanceState(Bundle bundle) {
@@ -257,6 +271,7 @@ public final class MainActivity extends LocalizedActivity {
     }
 
     @Override protected void onDestroy() {
+        closeTaskRollbacks();
         ui.removeCallbacksAndMessages(null);
         if (networkWatcher != null) {
             try { getSystemService(android.net.ConnectivityManager.class).unregisterNetworkCallback(networkWatcher); } catch (Exception ignored) {}
@@ -309,12 +324,21 @@ public final class MainActivity extends LocalizedActivity {
             connected = true;
             privateRoute = data.optBoolean("remote");
             trustedPhone = privateRoute && data.optBoolean("deviceTrusted");
+            laptopThemeMode = trustedPhone ? AppSettings.laptopTheme(endpoint) : "";
+            closeTaskRollbacks();
+            if (trustedPhone) {
+                taskRollbacks = new TaskRollbackPanel(this, new TasksApi(endpoint), workers, this::toast, () -> {});
+                if (resumed && !AppLock.locked(this)) taskRollbacks.resume();
+            }
             driveReady = data.optBoolean("driveConnected");
             desktopReady = data.optBoolean("desktopReady");
             status = "";
             render();
             load();
-            if (trustedPhone) startTrustedNotifications();
+            if (trustedPhone) {
+                startTrustedNotifications();
+                fetchLaptopTheme(endpoint);
+            }
         }, error -> {
             if (attempt != connectionAttempt || !endpoint.equals(address)) return;
             forgetConnection();
@@ -323,8 +347,16 @@ public final class MainActivity extends LocalizedActivity {
         });
     }
 
+    private void closeTaskRollbacks() {
+        if (taskRollbacks != null) taskRollbacks.close();
+        taskRollbacks = null;
+    }
+
     private void forgetConnection() {
-        connecting = connected = privateRoute = driveReady = desktopReady = trustedPhone = false;
+        closeTaskRollbacks();
+        laptopThemeRevision++;
+        connecting = connected = privateRoute = driveReady = desktopReady = trustedPhone = togglingLaptopTheme = false;
+        laptopThemeMode = "";
         folders = new JSONArray();
     }
 
@@ -598,6 +630,8 @@ public final class MainActivity extends LocalizedActivity {
         sortButton = null;
         viewModeButton = null;
         searchInput = null;
+        laptopThemeButton = null;
+        if (taskRollbacks != null) taskRollbacks.releaseView();
         int margin = 18 + Math.max(0,(getResources().getConfiguration().screenWidthDp - 850)/2);
         if (recyclingPage) {
             content = column();
@@ -690,6 +724,13 @@ public final class MainActivity extends LocalizedActivity {
             space(content,8);
             full(content,action("computer",getString(R.string.remote_desktop),false,() ->
                 startActivity(new Intent(this,DesktopActivity.class).putExtra("address",address))),48);
+        }
+        if (trustedPhone) {
+            space(content, 8);
+            laptopThemeButton = buildLaptopThemeButton();
+            pair(action("tasks", getString(R.string.task_manager), false, () ->
+                startActivity(TaskManagerActivity.intent(this, address))), laptopThemeButton);
+            if (taskRollbacks != null) full(content, taskRollbacks.buildView(), -2);
         }
         if (!connected) {
             space(content,12);
@@ -1816,6 +1857,9 @@ public final class MainActivity extends LocalizedActivity {
         toggleRow(list,getString(R.string.slow_network),getString(R.string.slow_network_hint),AppSettings.slowNetwork(),AppSettings::slowNetwork);
         toggleRow(list,getString(R.string.video_in_background),getString(R.string.video_in_background_hint),
             AppSettings.videoInBackground(),AppSettings::videoInBackground);
+        settingRow(list, "stats-card", getString(R.string.stats_card_title),
+            getString(StatsCardOptions.modeLabel(AppSettings.streamStats().mode())),
+            () -> closeSettings(() -> StatsCardOptions.show(this, false, null)));
         settingRow(list,"test",getString(R.string.test_connection),getString(R.string.test_connection_hint),this::testConnection);
         settingRow(list,"lock",getString(R.string.connection_security),DeviceAuth.paired(address) ? getString(R.string.paired_with_device_key) : getString(R.string.not_paired_with_device_key),
             () -> closeSettings(this::securityMenu));
@@ -2039,6 +2083,74 @@ public final class MainActivity extends LocalizedActivity {
         DesktopKeys.remove(this, endpoint + "#windows-server");
         DesktopKeys.remove(this, endpoint + "#windows-credentials");
         UacAlerts.disable(this, endpoint);
+    }
+
+    private LinearLayout buildLaptopThemeButton() {
+        LinearLayout view = row();
+        view.setGravity(Gravity.CENTER);
+        pad(view, 7, 4);
+        button(view, RAISED, 14, LINE);
+        view.setFocusable(true);
+        view.setOnClickListener(v -> toggleLaptopTheme());
+        populateLaptopThemeButton(view);
+        return view;
+    }
+
+    private void populateLaptopThemeButton(LinearLayout view) {
+        if (view == null) return;
+        view.removeAllViews();
+        String iconName = TasksApi.MODE_LIGHT.equals(laptopThemeMode) ? "sun" : "moon";
+        String title = togglingLaptopTheme ? getString(R.string.laptop_theme_switching)
+            : TasksApi.MODE_DARK.equals(laptopThemeMode) ? getString(R.string.laptop_theme_dark)
+            : TasksApi.MODE_LIGHT.equals(laptopThemeMode) ? getString(R.string.laptop_theme_light)
+            : getString(R.string.laptop_theme_tile_label);
+        view.addView(new Icon(this, iconName, INK), d(18), d(18));
+        TextView label = text(title, 14, INK, true);
+        label.setSingleLine(true);
+        label.setEllipsize(TextUtils.TruncateAt.END);
+        pad(label, 6, 0);
+        view.addView(label);
+        view.setEnabled(!togglingLaptopTheme);
+        view.setContentDescription(getString(R.string.laptop_theme_button_desc, title));
+    }
+
+    private void fetchLaptopTheme(String endpoint) {
+        if (endpoint == null || endpoint.isEmpty() || togglingLaptopTheme || AppLock.locked(this)) return;
+        int revision = ++laptopThemeRevision;
+        work(() -> new TasksApi(endpoint).getTheme(), state -> {
+            if (revision != laptopThemeRevision || !endpoint.equals(address)) return;
+            if (state.isKnown()) {
+                laptopThemeMode = state.apps;
+                AppSettings.laptopTheme(endpoint, state.apps);
+                populateLaptopThemeButton(laptopThemeButton);
+                LaptopThemeTile.requestRefresh(this);
+            }
+        }, ignored -> { /* Keep cached or default label quietly if theme route is temporarily unavailable. */ });
+    }
+
+    private void toggleLaptopTheme() {
+        if (togglingLaptopTheme || !trustedPhone || address.isEmpty() || AppLock.locked(this)) return;
+        String endpoint = address;
+        int revision = ++laptopThemeRevision;
+        togglingLaptopTheme = true;
+        populateLaptopThemeButton(laptopThemeButton);
+        work(() -> new TasksApi(endpoint).toggleTheme(), state -> {
+            if (revision != laptopThemeRevision || !endpoint.equals(address)) return;
+            togglingLaptopTheme = false;
+            if (state.isKnown()) {
+                laptopThemeMode = state.apps;
+                AppSettings.laptopTheme(endpoint, state.apps);
+                LaptopThemeTile.requestRefresh(this);
+            }
+            populateLaptopThemeButton(laptopThemeButton);
+            toast(getString(state.isDark()
+                ? R.string.laptop_theme_switched_dark : R.string.laptop_theme_switched_light));
+        }, error -> {
+            if (revision != laptopThemeRevision || !endpoint.equals(address)) return;
+            togglingLaptopTheme = false;
+            populateLaptopThemeButton(laptopThemeButton);
+            toast(error);
+        });
     }
 
     private void toast(String value) { if (!isFinishing()) Toast.makeText(this,value,Toast.LENGTH_LONG).show(); }

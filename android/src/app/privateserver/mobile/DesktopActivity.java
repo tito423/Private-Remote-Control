@@ -117,6 +117,10 @@ public final class DesktopActivity extends LocalizedActivity {
     private final AtomicReference<Bitmap> nextFrame = new AtomicReference<>();
     private final AtomicInteger framesInWindow = new AtomicInteger();
     private final AtomicLong bytesInWindow = new AtomicLong();
+    private final AtomicInteger skippedInWindow = new AtomicInteger();
+    private final AtomicInteger skippedTotal = new AtomicInteger();
+    // Wait briefly before calculating rates so an immediate tick does not report a false 0 FPS.
+    private static final long STATS_MIN_WINDOW_MS = 250;
 
     private Remote remote;
     private PhoneRelayClient phoneRelay;
@@ -145,20 +149,23 @@ public final class DesktopActivity extends LocalizedActivity {
     private boolean autoQuality = true;
     private boolean flushScheduled, sending, stopped, locked, fullscreen, viewOnly;
     private boolean deviceTrusted = false;
+    private String laptopThemeMode = "";
+    private int laptopThemeRevision;
+    private boolean togglingLaptopTheme = false;
     private boolean clipboardSyncEnabled = false;
     private boolean clipboardToggledExplicitly = false;
     private boolean audioEnabled = false;
     private boolean privacyActive = false;
     private boolean lockOnEnd = false;
-    private boolean showStats = true;
     private boolean keysBarVisible = false;
     private boolean userDisconnected = false;
     private int stickyMods = 0;
     private int lockedMods = 0;
-    private long lastRttMs = -1;
+    private long lastRttMs = StreamStats.UNKNOWN;
     private long lastStatsAt = 0;
-    private int lastFps = 0;
-    private int lastKbps = 0;
+    private int lastFps = StreamStats.UNKNOWN;
+    private int lastKbps = StreamStats.UNKNOWN;
+    private int lastSkippedPerSec = StreamStats.UNKNOWN;
     private volatile long lastRemoteClipSeq = 0;
     private final ClipboardDelivery clipboardDelivery = new ClipboardDelivery();
     private volatile boolean suppressNextLocalClip = false;
@@ -172,7 +179,7 @@ public final class DesktopActivity extends LocalizedActivity {
 
     private ScreenView surface;
     private TextView status;
-    private TextView statsBadge;
+    private StatsCardView statsCard;
     private TextView mouseMode;
     private TextView fullscreenMode;
     private TextView clipButton;
@@ -612,17 +619,8 @@ public final class DesktopActivity extends LocalizedActivity {
         FrameLayout viewport = new FrameLayout(this);
         viewport.addView(surface, new FrameLayout.LayoutParams(-1, -1));
 
-        // Fixed colours: the badge floats over the laptop picture, so it must not follow the app theme
-        // (in light mode INK is dark and vanished on the dark badge).
-        statsBadge = label("", 12, 0xFFF4F8EF);
-        statsBadge.setTextDirection(View.TEXT_DIRECTION_LTR);
-        statsBadge.setPadding(d(10), d(4), d(10), d(4));
-        statsBadge.setShadowLayer(d(2), 0, 0, 0xFF000000);
-        statsBadge.setBackground(shape(this, 0xD90B110B, 10, 0x66FFFFFF));
-        statsBadge.setVisibility(View.GONE);
-        FrameLayout.LayoutParams statsLp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
-        statsLp.setMargins(d(8), d(8), d(8), 0);
-        viewport.addView(statsBadge, statsLp);
+        statsCard = new StatsCardView(this, this::showStatsOptions);
+        viewport.addView(statsCard);
 
         reconnectOverlay = layout(LinearLayout.VERTICAL);
         reconnectOverlay.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -648,6 +646,9 @@ public final class DesktopActivity extends LocalizedActivity {
         fullscreenControls.addView(action(getString(R.string.show_tools), false, () -> fullscreen(false)));
         exitFullscreen = fullscreenControls;
         exitFullscreen.setVisibility(View.GONE);
+        exitFullscreen.addOnLayoutChangeListener((view, l, t, r, b, ol, ot, or, ob) -> {
+            if (fullscreen && statsCard != null) statsCard.topClearance(Math.max(d(54), b));
+        });
         FrameLayout.LayoutParams corner = new FrameLayout.LayoutParams(-2, d(46), Gravity.TOP | Gravity.START);
         corner.setMargins(d(8), d(8), d(8), 0);
         viewport.addView(exitFullscreen, corner);
@@ -820,45 +821,103 @@ public final class DesktopActivity extends LocalizedActivity {
     private void displayOptions() {
         String title = surface != null && surface.zoom > 1f
             ? getString(R.string.session_options_zoom, Math.round(surface.zoom * 100)) : getString(R.string.session_options);
-        String[] options = {
-            getString(R.string.zoom_in),
-            getString(R.string.zoom_out),
-            getString(R.string.fit_screen),
-            getString(R.string.fullscreen),
-            viewOnly ? getString(R.string.enable_control) : getString(R.string.view_only_disable_input),
-            showStats ? getString(R.string.hide_statistics) : getString(R.string.show_statistics),
-            privacyActive ? getString(R.string.disable_privacy) : getString(R.string.enable_privacy),
-            lockOnEnd ? getString(R.string.disable_lock_on_exit) : getString(R.string.lock_on_exit),
-            getString(R.string.lock_computer_now),
-            getString(R.string.send_text_to_computer),
-            getString(R.string.session_history),
-            getString(R.string.restart_computer),
-            getString(R.string.shut_down_computer),
-            getString(R.string.reconnect),
-        };
-        new AlertDialog.Builder(this).setTitle(title).setItems(options, (dialog, index) -> {
-            switch (index) {
-                case 0: surface.zoomBy(1.35f); break;
-                case 1: surface.zoomBy(1 / 1.35f); break;
-                case 2: surface.fit(); break;
-                case 3: fullscreen(true); break;
-                case 4: toggleViewOnly(); break;
-                case 5: toggleStatsOverlay(); break;
-                case 6: togglePrivacyMode(); break;
-                case 7: toggleLockOnEnd(); break;
-                case 8: sendLockNow(); break;
-                case 9: showChatDialog(); break;
-                case 10: showSessionHistory(); break;
-                case 11: confirmRemoteRestart(); break;
-                case 12: confirmRemoteShutdown(); break;
-                case 13: reconnectNow(); break;
-            }
-        }).show();
+        List<String> labels = new ArrayList<>();
+        List<Runnable> actions = new ArrayList<>();
+        labels.add(getString(R.string.zoom_in)); actions.add(() -> surface.zoomBy(1.35f));
+        labels.add(getString(R.string.zoom_out)); actions.add(() -> surface.zoomBy(1 / 1.35f));
+        labels.add(getString(R.string.fit_screen)); actions.add(() -> surface.fit());
+        labels.add(getString(R.string.fullscreen)); actions.add(() -> fullscreen(true));
+        labels.add(viewOnly ? getString(R.string.enable_control) : getString(R.string.view_only_disable_input));
+        actions.add(this::toggleViewOnly);
+        labels.add(getString(R.string.stats_card_title));
+        actions.add(this::showStatsOptions);
+        labels.add(privacyActive ? getString(R.string.disable_privacy) : getString(R.string.enable_privacy));
+        actions.add(this::togglePrivacyMode);
+        labels.add(lockOnEnd ? getString(R.string.disable_lock_on_exit) : getString(R.string.lock_on_exit));
+        actions.add(this::toggleLockOnEnd);
+        labels.add(getString(R.string.lock_computer_now)); actions.add(this::sendLockNow);
+        if (deviceTrusted && remote != null) {
+            labels.add(getString(R.string.task_manager));
+            actions.add(() -> startActivity(TaskManagerActivity.intent(this, remote.base)));
+            labels.add(laptopThemeMenuLabel());
+            actions.add(this::toggleLaptopTheme);
+        }
+        labels.add(getString(R.string.send_text_to_computer)); actions.add(this::showChatDialog);
+        labels.add(getString(R.string.session_history)); actions.add(this::showSessionHistory);
+        labels.add(getString(R.string.restart_computer)); actions.add(this::confirmRemoteRestart);
+        labels.add(getString(R.string.shut_down_computer)); actions.add(this::confirmRemoteShutdown);
+        labels.add(getString(R.string.reconnect)); actions.add(this::reconnectNow);
+        new AlertDialog.Builder(this).setTitle(title)
+            .setItems(labels.toArray(new String[0]), (dialog, index) -> actions.get(index).run())
+            .show();
     }
 
-    private void toggleStatsOverlay() {
-        showStats = !showStats;
-        if (statsBadge != null) statsBadge.setVisibility(showStats && !session.isEmpty() ? View.VISIBLE : View.GONE);
+    private String laptopThemeMenuLabel() {
+        if (TasksApi.MODE_DARK.equals(laptopThemeMode)) {
+            return getString(R.string.laptop_theme_menu_state, getString(R.string.laptop_theme_dark));
+        }
+        if (TasksApi.MODE_LIGHT.equals(laptopThemeMode)) {
+            return getString(R.string.laptop_theme_menu_state, getString(R.string.laptop_theme_light));
+        }
+        return getString(R.string.laptop_theme_tile_label);
+    }
+
+    private void fetchLaptopTheme() {
+        if (!deviceTrusted || remote == null || togglingLaptopTheme || AppLock.locked(this)) return;
+        Remote target = remote;
+        int revision = ++laptopThemeRevision;
+        if (laptopThemeMode.isEmpty()) laptopThemeMode = AppSettings.laptopTheme(target.base);
+        network.execute(() -> {
+            try {
+                TasksApi.ThemeState state = new TasksApi(target).getTheme();
+                ui.post(() -> {
+                    if (!currentThemeRequest(target, revision) || !state.isKnown()) return;
+                    applyLaptopTheme(target, state);
+                });
+            } catch (Exception ignored) {
+                // Keep the cached label if the laptop cannot report its theme.
+            }
+        });
+    }
+
+    private void toggleLaptopTheme() {
+        if (!deviceTrusted || remote == null || AppLock.locked(this)) return;
+        if (togglingLaptopTheme) return;
+        togglingLaptopTheme = true;
+        Remote target = remote;
+        int revision = ++laptopThemeRevision;
+        network.execute(() -> {
+            try {
+                TasksApi.ThemeState state = new TasksApi(target).toggleTheme();
+                ui.post(() -> {
+                    togglingLaptopTheme = false;
+                    if (!currentThemeRequest(target, revision)) return;
+                    applyLaptopTheme(target, state);
+                    toast(getString(state.isDark()
+                        ? R.string.laptop_theme_switched_dark : R.string.laptop_theme_switched_light));
+                });
+            } catch (Exception error) {
+                ui.post(() -> {
+                    togglingLaptopTheme = false;
+                    if (currentThemeRequest(target, revision)) toast(Remote.explain(this, error));
+                });
+            }
+        });
+    }
+
+    private boolean currentThemeRequest(Remote target, int revision) {
+        return !isFinishing() && !isDestroyed() && remote != null && target.base.equals(remote.base)
+            && revision == laptopThemeRevision;
+    }
+
+    private void applyLaptopTheme(Remote target, TasksApi.ThemeState state) {
+        laptopThemeMode = state.apps;
+        AppSettings.laptopTheme(target.base, state.apps);
+        LaptopThemeTile.requestRefresh(this);
+    }
+
+    private void showStatsOptions() {
+        StatsCardOptions.show(this, false, this::updateStatsBadge);
     }
 
     private void fullscreen(boolean enabled) {
@@ -868,6 +927,9 @@ public final class DesktopActivity extends LocalizedActivity {
         ((View) mouseMode.getParent()).setVisibility(enabled ? View.GONE : View.VISIBLE);
         if (specialKeysBar != null) specialKeysBar.setVisibility(!enabled && keysBarVisible ? View.VISIBLE : View.GONE);
         exitFullscreen.setVisibility(enabled ? View.VISIBLE : View.GONE);
+        if (statsCard != null) {
+            statsCard.topClearance(enabled ? Math.max(d(54), exitFullscreen.getBottom()) : 0);
+        }
         applyFullscreen();
     }
 
@@ -898,6 +960,7 @@ public final class DesktopActivity extends LocalizedActivity {
         }
         viewOnly = !viewOnly;
         surface.invalidate();
+        surface.syncStatsCursor();
         if (rdp == null && !session.isEmpty()) {
             sendControl(Remote.object("session", session, "op", "viewOnly", "enabled", viewOnly), null);
         }
@@ -1564,12 +1627,15 @@ public final class DesktopActivity extends LocalizedActivity {
             handleConnectionFailure(new java.net.SocketTimeoutException("stream silent"), null, false, false);
             return;
         }
-        if (lastStatsAt > 0 && now > lastStatsAt) {
+        if (lastStatsAt > 0 && now - lastStatsAt >= STATS_MIN_WINDOW_MS) {
             double secs = (now - lastStatsAt) / 1000.0;
             lastFps = (int) Math.round(framesInWindow.getAndSet(0) / secs);
             lastKbps = (int) Math.round((bytesInWindow.getAndSet(0) * 8.0 / 1000.0) / secs);
+            lastSkippedPerSec = (int) Math.round(skippedInWindow.getAndSet(0) / secs);
+            lastStatsAt = now;
+        } else if (lastStatsAt == 0) {
+            lastStatsAt = now;
         }
-        lastStatsAt = now;
         updateStatsBadge();
 
         final int reqGen = generation;
@@ -1599,17 +1665,16 @@ public final class DesktopActivity extends LocalizedActivity {
     }
 
     private void updateStatsBadge() {
-        if (statsBadge == null) return;
-        if (!showStats || session.isEmpty()) {
-            statsBadge.setVisibility(View.GONE);
-            return;
-        }
-        String rate = lastKbps >= 1000
-            ? getString(R.string.stream_megabits, lastKbps / 1000.0)
-            : getString(R.string.stream_kilobits, lastKbps);
-        String rttStr = lastRttMs >= 0 ? getString(R.string.stream_latency, lastRttMs) : "—";
-        statsBadge.setText(getString(R.string.stream_stats, lastFps, rttStr, rate));
-        statsBadge.setVisibility(View.VISIBLE);
+        if (statsCard == null) return;
+        boolean reconnecting = phoneRelay == null && (reconnectInFlight || reconnectPolicy.isActive());
+        boolean active = !session.isEmpty() && phoneRelay == null;
+        int width = surface != null ? surface.desktopWidth : 0;
+        int height = surface != null ? surface.desktopHeight : 0;
+        // Normal HTTPS/Tailscale sessions do not expose direct-vs-DERP route info, so omit route instead of guessing.
+        StreamStats.Reading reading = new StreamStats.Reading(
+            lastFps, lastRttMs, lastKbps, width, height, quality,
+            StreamStats.Route.UNKNOWN, skippedTotal.get(), lastSkippedPerSec);
+        statsCard.update(active, reconnecting, reading);
     }
 
     private void adaptQualityIfAuto(long rttMs) {
@@ -1619,12 +1684,14 @@ public final class DesktopActivity extends LocalizedActivity {
         else if (rttMs < 75 && quality < 2) next = quality + 1;
         if (next != quality) {
             quality = next;
+            updateStatsBadge();
             sendControl(Remote.object("session", session, "op", "quality", "quality", quality, "fps", customFps), null);
         }
     }
 
     private void showReconnectOverlay(CharSequence message, boolean compact) {
         if (phoneRelay != null || reconnectOverlay == null || reconnectMessage == null) return;
+        updateStatsBadge();
         reconnectMessage.setText(message);
         FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) reconnectOverlay.getLayoutParams();
         if (compact) {
@@ -1830,6 +1897,7 @@ public final class DesktopActivity extends LocalizedActivity {
                         deviceTrusted = trusted;
                         if (!clipboardToggledExplicitly) clipboardSyncEnabled = deviceTrusted;
                         updateToggleButtons();
+                        if (deviceTrusted) fetchLaptopTheme();
                     });
                 } catch (AppError | AppError.ServerResponse ignored) {
                 } catch (IOException unreachable) {
@@ -1942,6 +2010,7 @@ public final class DesktopActivity extends LocalizedActivity {
                     hasConnectedOnce = true;
                     deviceTrusted = headerTrusted;
                     clipboardSyncEnabled = headerClip;
+                    if (deviceTrusted) fetchLaptopTheme();
                     if (headerViewOnly != null) viewOnly = "1".equals(headerViewOnly);
                     if (lease != null && token != null) {
                         resumeSession = ticket;
@@ -1954,7 +2023,14 @@ public final class DesktopActivity extends LocalizedActivity {
                     if (reconnectOverlay != null) reconnectOverlay.setVisibility(View.GONE);
                     framesInWindow.set(0);
                     bytesInWindow.set(0);
+                    skippedInWindow.set(0);
+                    skippedTotal.set(0);
+                    lastFps = StreamStats.UNKNOWN;
+                    lastKbps = StreamStats.UNKNOWN;
+                    lastRttMs = StreamStats.UNKNOWN;
+                    lastSkippedPerSec = StreamStats.UNKNOWN;
                     lastStatsAt = SystemClock.elapsedRealtime();
+                    updateStatsBadge();
                     updateToggleButtons();
                     status.setText(getString(R.string.screen_connected_live));
                     ui.removeCallbacks(statsAndPingWork);
@@ -2020,6 +2096,10 @@ public final class DesktopActivity extends LocalizedActivity {
                                 surface.setFrame(current);
                             }
                         });
+                        else {
+                            skippedInWindow.incrementAndGet();
+                            skippedTotal.incrementAndGet();
+                        }
                     }
                 }
             } catch (Exception error) {
@@ -2157,7 +2237,12 @@ public final class DesktopActivity extends LocalizedActivity {
         nextFrame.set(null);
         stopAudioStream();
         ui.removeCallbacks(statsAndPingWork);
-        if (statsBadge != null) statsBadge.setVisibility(View.GONE);
+        lastFps = StreamStats.UNKNOWN;
+        lastKbps = StreamStats.UNKNOWN;
+        lastRttMs = StreamStats.UNKNOWN;
+        lastSkippedPerSec = StreamStats.UNKNOWN;
+        lastStatsAt = 0;
+        if (statsCard != null) updateStatsBadge();
         events.clear();
         ui.removeCallbacks(flushWork);
         flushScheduled = false;
@@ -2224,6 +2309,7 @@ public final class DesktopActivity extends LocalizedActivity {
             int nextQ = index - 1;
             if (quality != nextQ || session.isEmpty()) {
                 quality = nextQ;
+                updateStatsBadge();
                 if (!session.isEmpty()) {
                     sendControl(Remote.object("session", session, "op", "quality", "quality", quality, "fps", customFps), ok -> {
                         if (!ok) changeStream();
@@ -2632,6 +2718,7 @@ public final class DesktopActivity extends LocalizedActivity {
             cursorX = cursorY = .5;
             desktopWidth = desktopHeight = 0;
             localCursor = false;
+            syncStatsCursor();
         }
 
         void seedCursor(int x, int y, int width, int height) {
@@ -2640,6 +2727,7 @@ public final class DesktopActivity extends LocalizedActivity {
             desktopHeight = height;
             cursorX = x < 0 ? .5 : DesktopPointer.fromPixel(x, width);
             cursorY = y < 0 ? .5 : DesktopPointer.fromPixel(y, height);
+            syncStatsCursor();
             invalidate();
         }
 
@@ -2650,12 +2738,25 @@ public final class DesktopActivity extends LocalizedActivity {
             }
             frame = bitmap;
             updateFrameRect();
+            syncStatsCursor();
             invalidate();
+        }
+
+        void syncStatsCursor() {
+            if (statsCard == null) return;
+            if (frame == null || frameRect.isEmpty() || viewOnly || (!localCursor && rdp == null)) {
+                statsCard.cursor(Float.NaN, Float.NaN);
+                return;
+            }
+            statsCard.cursor(
+                DesktopPointer.project(cursorX, frameRect.left, frameRect.width(), pixelsX()),
+                DesktopPointer.project(cursorY, frameRect.top, frameRect.height(), pixelsY()));
         }
 
         @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
             cancelGesture();
             updateFrameRect();
+            syncStatsCursor();
         }
 
         private void updateFrameRect() {
@@ -2745,6 +2846,7 @@ public final class DesktopActivity extends LocalizedActivity {
             lastX = x; lastY = y;
             if (pointerMode == PointerMode.MOUSE) followCursor();
             sendPosition(cursorX, cursorY);
+            syncStatsCursor();
             invalidate();
         }
 

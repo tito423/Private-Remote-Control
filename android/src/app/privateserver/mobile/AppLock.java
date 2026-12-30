@@ -54,6 +54,13 @@ final class AppLock {
 
     static boolean locked(Context context) { return enabled(context) && !unlocked; }
 
+    /** True when the app lock is enabled and either not unlocked or past the background grace window. */
+    static boolean lockedNow(Context context) {
+        if (!enabled(context)) return false;
+        if (!unlocked) return true;
+        return visibleScreens == 0 && SystemClock.elapsedRealtime() - hiddenSince > GRACE_MS;
+    }
+
     static void unlock() { unlocked = true; }
 
     static void screenShown() {

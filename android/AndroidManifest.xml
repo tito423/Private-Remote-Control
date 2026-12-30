@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    android:versionCode="30" android:versionName="2.4.1">
+    android:versionCode="31" android:versionName="2.5.0">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -56,6 +56,16 @@
         </receiver>
         <activity android:name=".DesktopActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden"
             android:windowSoftInputMode="stateAlwaysHidden|adjustResize" />
+        <activity android:name=".TaskManagerActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize" />
+        <service android:name=".LaptopThemeTile" android:exported="true"
+            android:icon="@drawable/ic_tile_laptop_theme"
+            android:label="@string/laptop_theme_tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
         <activity android:name=".MediaPlaybackActivity" android:exported="false"
             android:supportsPictureInPicture="true"
             android:launchMode="singleTop"

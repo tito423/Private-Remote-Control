@@ -2,6 +2,7 @@ package app.privateserver.mobile;
 
 import android.content.Context;
 import android.net.Uri;
+import android.os.SystemClock;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
@@ -107,6 +108,28 @@ final class Remote {
         return request(method,"/api/desktop/" + suffix,body == null ? null : body.toString().getBytes(StandardCharsets.UTF_8),key);
     }
 
+    String desktop(String method, String suffix, JSONObject body, int timeoutMs) throws Exception {
+        return request(method, "/api/desktop/" + suffix,
+            body == null ? null : body.toString().getBytes(StandardCharsets.UTF_8), null, timeoutMs);
+    }
+
+    static final class TimedResponse {
+        final String body;
+        final long serverTime;
+        final long receivedElapsed;
+
+        TimedResponse(HttpURLConnection connection) throws IOException {
+            body = result(connection);
+            receivedElapsed = SystemClock.elapsedRealtime();
+            serverTime = connection.getHeaderFieldDate("Date", System.currentTimeMillis());
+        }
+    }
+
+    TimedResponse desktopTimed(String method, String suffix, JSONObject body, int timeoutMs) throws Exception {
+        byte[] data = body == null ? null : body.toString().getBytes(StandardCharsets.UTF_8);
+        return request(method, "/api/desktop/" + suffix, data, null, timeoutMs, TimedResponse::new);
+    }
+
     byte[] desktopBytes(String method,String suffix,String key,int maxBytes) throws Exception {
         HttpURLConnection connection = connection(method,"/api/desktop/" + suffix);
         try {
@@ -145,6 +168,13 @@ final class Remote {
     }
 
     private String request(String method, String suffix, byte[] data, String desktopKey, int timeoutMs) throws Exception {
+        return request(method, suffix, data, desktopKey, timeoutMs, Remote::result);
+    }
+
+    private interface ResponseReader<T> { T read(HttpURLConnection connection) throws IOException; }
+
+    private <T> T request(String method, String suffix, byte[] data, String desktopKey, int timeoutMs,
+            ResponseReader<T> responseReader) throws Exception {
         HttpURLConnection connection = connection(method, suffix, timeoutMs);
         try {
             if (desktopKey != null) connection.setRequestProperty("X-Desktop-Key", desktopKey);
@@ -154,7 +184,7 @@ final class Remote {
                 connection.setRequestProperty("Content-Type", "application/json");
                 try (OutputStream output = connection.getOutputStream()) { output.write(data); }
             }
-            return result(connection);
+            return responseReader.read(connection);
         } finally { connection.disconnect(); }
     }
 
