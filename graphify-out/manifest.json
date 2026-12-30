@@ -289,9 +289,9 @@
     "semantic_hash": "157495753fbb113bcc42c60f5d9423b9"
   },
   "desktop/build.ps1": {
-    "mtime": 1798641006.3166356,
-    "seen": 1798641034.0744035,
-    "ast_hash": "23265dc089098120d1e12495d0ca6899",
+    "mtime": 1798641038.9934306,
+    "seen": 1798641047.983428,
+    "ast_hash": "97a3f8534ab31ae1a50b200c74d419b0",
     "semantic_hash": ""
   },
   "desktop/desktop.mjs": {
@@ -589,9 +589,9 @@
     "semantic_hash": "c112c82a6856e16381cde1e32f9fd30d"
   },
   "test/desktop-pointer/WindowsPointerMath.cs": {
-    "mtime": 1798641006.317652,
-    "seen": 1798641034.0754025,
-    "ast_hash": "c4ea4a477decec50f3e7789538fef2d5",
+    "mtime": 1798641039.0659094,
+    "seen": 1798641047.9847045,
+    "ast_hash": "16d9e8cf7387e6e9789b4df8003ce9e2",
     "semantic_hash": ""
   },
   "test/desktop-power.test.mjs": {
