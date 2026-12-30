@@ -85,8 +85,22 @@ Fields that Windows cannot give are `null`, never invented.
 `GET /api/desktop/tasks/services` → `{ services: [ { "name", "displayName", "status":
 "running|stopped|starting|stopping|paused", "startType": "auto|manual|disabled|delayed", "canStop": true } ] }`
 `POST /api/desktop/tasks/services` body `{ "name", "action": "start|stop|restart", "confirm": true }`
-- Refuse with 403: PRC's own services, `TaskCenterGuard`, `Tailscale`, RpcSs, DcomLaunch, LSM, BrokerInfrastructure,
-  SamSs, EventLog, PlugPlay, Power, Winmgmt, CryptSvc, and any service whose stop would drop the connection.
+- Refuse stop/restart with 403 for the **protected service set**, computed at request time as the union of:
+  1. Fixed core list: PRC's own services (`PrivateRemoteControlServer`, `PrivateRemoteControlSessionHost`, and any
+     service whose binary path is under the PRC install folder), `TaskCenterGuard`, `Tailscale`, RpcSs, RpcEptMapper,
+     DcomLaunch, LSM, BrokerInfrastructure, SamSs, EventLog, PlugPlay, Power, Winmgmt, CryptSvc, ProfSvc,
+     UserManager, gpsvc, SystemEventsBroker, CoreMessagingRegistrar, Schedule, TermService, SessionEnv,
+     UmRdpService, Appinfo (UAC prompts), Audiosrv, AudioEndpointBuilder.
+  2. Fixed network list (the link the phone uses): WlanSvc, WwanSvc, dot3svc, Dhcp, Dnscache, NlaSvc, nsi, netprofm,
+     Netman, Wcmsvc, BFE, mpssvc, iphlpsvc, WinHttpAutoProxySvc, EapHost, NcbService, LanmanWorkstation.
+  3. The transitive dependency closure (`QueryServiceConfig` → `lpDependencies`, recursively, groups expanded) of
+     every service in lists 1 and 2.
+  4. Any service sharing a process (same svchost PID) with a service in 1-3 — stopping it can take the shared host
+     down.
+  `start` is always allowed. The reply for a refused service says why («محمية: الاتصال/النظام»).
+- Processes: a process is `protected` if it is in the process list above, OR hosts any service in the protected
+  service set (svchost etc., matched by PID via `EnumServicesStatusEx`), OR is `tailscaled.exe` /
+  `tailscale-ipn.exe` / `tailscale.exe`. Tests cover each rule with fixture data; the live check only reads them.
 - Changing the start type is out of scope for 2.5.0.
 
 ## Windows theme (one tap)
