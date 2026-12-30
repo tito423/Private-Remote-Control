@@ -32,20 +32,27 @@ Both sides build against THIS file. A change to the contract is made here first,
     { "pid": 1234, "parentPid": 900, "name": "chrome.exe", "title": "Window title or empty",
       "path": "C:\\...\\chrome.exe or empty", "kind": "app|background|windows",
       "cpuPercent": 3.2, "memoryBytes": 123456789, "sessionId": 1, "user": "Asus or empty",
-      "elevated": false, "responding": true, "protected": false, "self": false }
+      "elevated": false, "responding": true, "guard": "none|connection|critical", "self": false }
   ] }
 ```
 - `cpuPercent` is measured between two samples (~500 ms apart on the first call, or since the previous call
   within 10 s), normalised to 0-100 for the whole machine like Task Manager.
 - `kind`: `app` = has a visible top-level window in the owner's session (Task Manager's «Apps»); `windows` =
   Windows processes (session 0 system processes, `C:\Windows\` binaries); `background` = the rest.
-- `protected: true` for processes that must never be ended: System, Idle, Registry, smss, csrss, wininit,
-  winlogon, services, lsass, lsaiso, fontdrvhost, dwm, MsMpEng, and any process Windows marks critical.
+- `guard` (owner 2026-12-30: «ممكن احتاجهم» — he decides, the app only keeps him from locking himself out):
+  - `critical`: ending it crashes or instantly restarts Windows: System, Idle, Registry, smss, csrss, wininit,
+    services, lsass, lsaiso, Secure System, and any process Windows marks critical (`IsProcessCritical`).
+    These are the ONLY hard refusals (403 «إنهاؤها بيوقّع ويندوز — استخدم إعادة التشغيل»).
+  - `connection`: ending it may cut the phone's link: `self` processes, `tailscaled.exe`, `tailscale-ipn.exe`,
+    `tailscale.exe`, and any process hosting a service in the connection service set (see Services). Allowed with
+    the safety return below.
+  - `none`: everything else (winlogon, dwm, explorer, MsMpEng included — Windows itself restarts or refuses them).
   `self: true` for Private Remote Control's own processes (server, node, helper, session host).
 
 `POST /api/desktop/tasks/kill` body `{ "pid": 1234, "name": "chrome.exe", "tree": false, "confirm": true }`
 - `name` must match the live process (guards against a reused PID) → else 409.
-- Refuse `protected` and `self` with 403. `confirm !== true` → 400.
+- `critical` → 403. `confirm !== true` → 400. `connection` also needs `"acceptRisk": true` (else 400 with the
+  warning text) and runs with the safety return.
 - `tree: true` ends the process and all its children (deepest first).
 - Reply `{ ok: true, ended: [pids] }`.
 
@@ -85,7 +92,9 @@ Fields that Windows cannot give are `null`, never invented.
 `GET /api/desktop/tasks/services` → `{ services: [ { "name", "displayName", "status":
 "running|stopped|starting|stopping|paused", "startType": "auto|manual|disabled|delayed", "canStop": true } ] }`
 `POST /api/desktop/tasks/services` body `{ "name", "action": "start|stop|restart", "confirm": true }`
-- Refuse stop/restart with 403 for the **protected service set**, computed at request time as the union of:
+- Each service carries `"guard": "none|connection|critical"`. `critical` = Windows reports it cannot be stopped
+  (`canStop` false / `SERVICE_ACCEPT_STOP` missing): reply with Windows' own refusal, nothing forced.
+  `connection` = in the **connection service set**, computed at request time as the union of:
   1. Fixed core list: PRC's own services (`PrivateRemoteControlServer`, `PrivateRemoteControlSessionHost`, and any
      service whose binary path is under the PRC install folder), `TaskCenterGuard`, `Tailscale`, RpcSs, RpcEptMapper,
      DcomLaunch, LSM, BrokerInfrastructure, SamSs, EventLog, PlugPlay, Power, Winmgmt, CryptSvc, ProfSvc,
@@ -97,10 +106,21 @@ Fields that Windows cannot give are `null`, never invented.
      every service in lists 1 and 2.
   4. Any service sharing a process (same svchost PID) with a service in 1-3 — stopping it can take the shared host
      down.
-  `start` is always allowed. The reply for a refused service says why («محمية: الاتصال/النظام»).
-- Processes: a process is `protected` if it is in the process list above, OR hosts any service in the protected
-  service set (svchost etc., matched by PID via `EnumServicesStatusEx`), OR is `tailscaled.exe` /
-  `tailscale-ipn.exe` / `tailscale.exe`. Tests cover each rule with fixture data; the live check only reads them.
+  `start` and `restart` are always allowed (restart comes back by itself). `stop` of a `connection` service needs
+  `"acceptRisk": true` and runs with the safety return.
+- Restarting or stopping PRC's OWN services cannot be done by the server itself (it would die mid-way): it is
+  carried out by the safety-return task below (stop, then start for restart).
+
+## Safety return (rollback) for `connection` actions
+- Before acting, the server records what was running in the connection service set, then creates a ONE-SHOT
+  Windows scheduled task running as SYSTEM, due in 120 s, that starts again every one of those services that is
+  stopped (and for a PRC restart: stops then starts them). It must survive the death of the PRC server itself and
+  its Job Object, so it is a scheduled task, not a child process. The task deletes itself after running.
+- Reply `{ ok: true, rollbackId, rollbackAt }`. `GET /api/desktop/tasks/rollback` → pending rollbacks.
+  `POST /api/desktop/tasks/rollback` body `{ rollbackId, "action": "keep|now" }`: `keep` deletes the task (the owner
+  confirmed from a phone that is connected again), `now` runs it at once. Audit every step.
+- Tests: fixture tests for set computation (each of rules 1-4), the scheduled-task command line (built, not run),
+  keep/now; the live check only READS the sets and never stops a connection service.
 - Changing the start type is out of scope for 2.5.0.
 
 ## Windows theme (one tap)
@@ -122,8 +142,11 @@ Fields that Windows cannot give are `null`, never invented.
 - TaskManagerActivity, Material, Arabic RTL + English, dark/light like the app (`Design.java`), with tabs:
   1. العمليات: groups التطبيقات / عمليات الخلفية / عمليات ويندوز; search box; sort by CPU, memory, name; each row
      shows icon letter, name, title, CPU %, memory; auto refresh every 2 s while visible (pause when hidden).
-     Tap → bottom sheet: إنهاء المهمة، إنهاء شجرة العمليات، الأولوية، تفاصيل (pid, path, user). Protected/self rows
-     show a lock and no end action. Every end asks for confirmation naming the process.
+     Tap → bottom sheet: إنهاء المهمة، إنهاء شجرة العمليات، الأولوية، تفاصيل (pid, path, user). `critical` rows show a lock and
+     no end action; `connection` rows show an orange shield and the end action opens a strong warning («الاتصال
+     ممكن يقع. اللاب هيرجّعها لوحده بعد دقيقتين إلا لو رجعت اتصلت وأكدت») before sending `acceptRisk`. Every end
+     asks for confirmation naming the process. When a rollback is pending, a banner with a countdown offers
+     «احتفظ بالإيقاف» (keep) and «رجّعها دلوقتي» (now); it shows again after the app reconnects.
      FAB «تشغيل مهمة جديدة»: command field, «تشغيل كمسؤول» switch, list of installed apps with search.
   2. الأداء: CPU, memory, each disk, network, GPU, battery, uptime; small live graphs of the last 60 s for CPU and
      memory.
