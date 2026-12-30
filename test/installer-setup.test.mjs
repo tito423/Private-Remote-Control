@@ -395,10 +395,17 @@ async function importClosure(entry) {
   return seen
 }
 
-test('the installer packages every module the server and session host import', async () => {
+test('the installer packages, and the service installs, every module the server imports', async () => {
   const script = await fs.readFile(path.join(root, 'installer/build-installer.ps1'), 'utf8')
   const desktopList = script.match(/foreach \(\$name in ('desktop\.mjs'[\s\S]*?)\) \{/)[1]
   const packaged = new Set([...desktopList.matchAll(/'([^']+\.mjs)'/g)].map(([, name]) => `desktop/${name}`))
+  const service = await fs.readFile(path.join(root, 'desktop/server-service-install-paths.ps1'), 'utf8')
+  const names = (pattern) => [...service.match(pattern)[1].matchAll(/'([^']+)'/g)].map(([, name]) => name)
+  const installed = new Set([...names(/\$modules = @\(([\s\S]*?)\|/).map((name) => `${name}.mjs`),
+    ...names(/\$desktopModules = @\(([\s\S]*?)\|/).map((name) => `desktop/${name}.mjs`)])
+  for (const file of await importClosure('server.mjs')) {
+    assert.ok(installed.has(file), `server.mjs imports ${file}, which the server service does not install`)
+  }
   for (const entry of ['server.mjs', ...desktopModules]) {
     for (const file of await importClosure(entry)) {
       const rootModule = !file.includes('/')
