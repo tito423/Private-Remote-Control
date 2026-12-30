@@ -21,7 +21,8 @@ const scripts = ['installer/Setup.ps1', 'installer/Setup-Common.ps1', 'installer
 
 const serverModules = ['admin', 'audit', 'auth', 'config', 'disks', 'drive', 'files', 'long-poll', 'media',
   'phone-relay', 'server', 'tailnet-lock'].map((name) => `${name}.mjs`)
-const desktopModules = ['boot-server', 'desktop', 'resume', 'session-host', 'uac-alerts'].map((name) => `desktop/${name}.mjs`)
+const desktopModules = ['boot-server', 'desktop', 'resume', 'session-host', 'task-routes', 'tasks', 'theme', 'uac-alerts']
+  .map((name) => `desktop/${name}.mjs`)
 const binaries = ['runtime/desktop/PrivateRemoteControlServer.exe', 'runtime/desktop/PrivateRemoteControlDesktop.exe']
 
 /** Runs PowerShell text in a throwaway script. The body prints one "RESULT <json>" line; a thrown error comes back as { error }. */
@@ -376,4 +377,32 @@ ${json('@($calls)')}`)
   ])
   assert.equal(await fs.readFile(installedExe, 'utf8'), 'previous version')
   assert.deepEqual((await fs.readdir(fixture)).sort(), ['app', 'installed.exe'])
+})
+
+/** Relative imports reachable from a module, as paths from the project root. */
+async function importClosure(entry) {
+  const seen = new Set()
+  const pending = [entry]
+  while (pending.length) {
+    const file = pending.pop()
+    if (seen.has(file)) continue
+    seen.add(file)
+    const text = await fs.readFile(path.join(root, file), 'utf8')
+    for (const [, target] of text.matchAll(/(?:^|\s)(?:import|export)\s[^'"]*?from\s+'(\.{1,2}\/[^']+)'|import\(\s*'(\.{1,2}\/[^']+)'\s*\)/gm)) {
+      pending.push(path.posix.normalize(path.posix.join(path.posix.dirname(file), target)))
+    }
+  }
+  return seen
+}
+
+test('the installer packages every module the server and session host import', async () => {
+  const script = await fs.readFile(path.join(root, 'installer/build-installer.ps1'), 'utf8')
+  const desktopList = script.match(/foreach \(\$name in ('desktop\.mjs'[\s\S]*?)\) \{/)[1]
+  const packaged = new Set([...desktopList.matchAll(/'([^']+\.mjs)'/g)].map(([, name]) => `desktop/${name}`))
+  for (const entry of ['server.mjs', ...desktopModules]) {
+    for (const file of await importClosure(entry)) {
+      const rootModule = !file.includes('/')
+      assert.ok(rootModule || packaged.has(file), `${entry} imports ${file}, which build-installer.ps1 does not package`)
+    }
+  }
 })

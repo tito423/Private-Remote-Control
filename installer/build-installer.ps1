@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param([string]$WindowsOutput, [string]$CacheRoot = (Join-Path $env:LOCALAPPDATA 'PrivateRemoteControl-build'), [string]$AssetsPath)
 $ErrorActionPreference = 'Stop'
 $project = Split-Path $PSScriptRoot -Parent
@@ -20,6 +20,7 @@ foreach ($name in 'package.json', 'config.example.json', 'launch-windows.vbs', '
 }
 Copy-Item -LiteralPath (Join-Path $project 'licenses') -Destination $app -Recurse
 foreach ($name in 'desktop.mjs', 'session-host.mjs', 'resume.mjs', 'uac-alerts.mjs', 'boot-server.mjs',
+    'task-routes.mjs', 'tasks.mjs', 'theme.mjs',
     'setup-privileged.ps1', 'install-session-service.ps1', 'update-session-service.ps1', 'uninstall-session-service.ps1',
     'session-service-install-paths.ps1', 'register-before-signin-task.ps1',
     'install-server-service.ps1', 'update-server-service.ps1', 'uninstall-server-service.ps1', 'server-service-install-paths.ps1',
