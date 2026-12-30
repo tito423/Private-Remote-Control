@@ -42,9 +42,9 @@
     "semantic_hash": ""
   },
   "android/src/app/privateserver/mobile/AppSettings.java": {
-    "mtime": 1798629733.5846598,
-    "seen": 1798630954.102218,
-    "ast_hash": "678e6fa89b28d5f5f4173a9df886a208",
+    "mtime": 1798633528.1606996,
+    "seen": 1798634362.399847,
+    "ast_hash": "06d770f5f34d65920bfd2afe6489053a",
     "semantic_hash": ""
   },
   "android/src/app/privateserver/mobile/Design.java": {
@@ -54,9 +54,9 @@
     "semantic_hash": ""
   },
   "android/src/app/privateserver/mobile/DesktopActivity.java": {
-    "mtime": 1798631624.1779723,
-    "seen": 1798631947.4460354,
-    "ast_hash": "2356da6dc34b940b9c7b9d8da2808837",
+    "mtime": 1798633786.6412222,
+    "seen": 1798634362.399847,
+    "ast_hash": "1d4f90310f6d8963e009a90430011425",
     "semantic_hash": ""
   },
   "android/src/app/privateserver/mobile/DesktopKeys.java": {
@@ -102,9 +102,9 @@
     "semantic_hash": ""
   },
   "android/src/app/privateserver/mobile/MainActivity.java": {
-    "mtime": 1798631585.4337387,
-    "seen": 1798631947.4460354,
-    "ast_hash": "2c719d723c4820acbb391eb1195ce520",
+    "mtime": 1798633777.2584128,
+    "seen": 1798634362.399847,
+    "ast_hash": "584ed5724623d71b21b9d6ae34e49819",
     "semantic_hash": ""
   },
   "android/src/app/privateserver/mobile/MediaPlaybackActivity.java": {
@@ -1368,6 +1368,24 @@
     "mtime": 1798632144.7394538,
     "seen": 1798632175.3660586,
     "ast_hash": "4f53c9c477e3d75e856a753674fcea4a",
+    "semantic_hash": ""
+  },
+  "android/src/app/privateserver/mobile/StatsCardOptions.java": {
+    "mtime": 1798633777.1946495,
+    "seen": 1798634362.399847,
+    "ast_hash": "c6ec6e8253939faf4e2ecb20e0122304",
+    "semantic_hash": ""
+  },
+  "android/src/app/privateserver/mobile/StatsCardView.java": {
+    "mtime": 1798634069.8273613,
+    "seen": 1798634362.399847,
+    "ast_hash": "3ac5a4cfadc2eac753dbb9cb034a900f",
+    "semantic_hash": ""
+  },
+  "android/src/app/privateserver/mobile/StreamStats.java": {
+    "mtime": 1798633528.1601932,
+    "seen": 1798634362.399847,
+    "ast_hash": "176b85413cf4097b285943b5823c7bf9",
     "semantic_hash": ""
   }
 }

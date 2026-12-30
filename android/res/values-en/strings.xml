@@ -216,7 +216,6 @@
     <string name="google_upload_rejected">Google rejected the upload. Check permissions or Drive storage.</string>
     <string name="google_upload_unconfirmed">Google did not confirm that the upload completed.</string>
     <string name="grid">Grid</string>
-    <string name="hide_statistics">Hide statistics</string>
     <string name="home">Home</string>
     <string name="home_headline">Your computer files at hand</string>
     <string name="home_headline_multiline">Your computer files\nat hand</string>
@@ -487,7 +486,6 @@
     <string name="shortcut_task_manager">Ctrl+Shift+Esc (Task Manager)</string>
     <string name="shortcut_undo">Ctrl+Z</string>
     <string name="shortcuts">Shortcuts</string>
-    <string name="show_statistics">Show statistics</string>
     <string name="show_tools">Show tools</string>
     <string name="show_transfer_progress">Show current transfer progress</string>
     <string name="sign_in">Sign in</string>
@@ -520,7 +518,6 @@
     <string name="stream_latency">%1$d ms</string>
     <string name="stream_megabits">%1$.1f Mbps</string>
     <string name="stream_quality_performance">Stream quality and performance</string>
-    <string name="stream_stats">%1$d FPS · %2$s · %3$s</string>
     <string name="subtitle_background">Subtitle background</string>
     <string name="subtitle_background_setting">Background  ·  %1$s</string>
     <string name="subtitle_font_size">Subtitle font size</string>
@@ -802,7 +799,7 @@
         <item quantity="other">%1$d transfers failed</item>
     </plurals>
     <string name="screen_reconnecting_console">Reconnecting after Windows screen change…</string>
-    <string name="session_stopped_from_computer">The control session was stopped from the computer.</string>
+    <string name="session_stopped_from_computer">The control session was stopped from the laptop.</string>
     <string name="session_access_revoked">This device\'s access to remote control was revoked.</string>
     <string name="reconnect_failed_manual">Could not reconnect automatically. Tap Reconnect to try again.</string>
     <string name="task_manager">Task Manager</string>
@@ -928,7 +925,7 @@
     <string name="tasks_service_action_done">Action completed for service “%1$s”.</string>
     <string name="tasks_guard_critical">Critical system item</string>
     <string name="tasks_guard_connection">Connection may drop</string>
-    <string name="tasks_connection_warning">You may lose your connection to the computer. The computer will try to restore it automatically after two minutes unless you reconnect and confirm that you want to keep the change.</string>
+    <string name="tasks_connection_warning">You may lose your connection to the laptop. The laptop will try to restore it automatically after two minutes unless you reconnect and confirm that you want to keep the change.</string>
     <string name="tasks_accept_risk">Continue despite the risk</string>
     <string name="tasks_critical_tree">This process tree contains a critical process and cannot be ended.</string>
     <string name="tasks_confirm_priority">Change the priority of “%1$s” to “%2$s”?</string>
@@ -937,4 +934,41 @@
     <string name="tasks_rollback_keep">Keep stopped</string>
     <string name="tasks_rollback_now">Restore now</string>
     <string name="tasks_run_payload_too_large">The command and arguments together exceed the allowed size.</string>
+    <string name="stats_card_title">Stats card</string>
+    <string name="stats_card_desc">Performance stats card. Tap to switch compact or detailed view, long-press for options, or drag to any corner.</string>
+    <string name="stats_mode_label">Show</string>
+    <string name="stats_mode_off">Off</string>
+    <string name="stats_mode_always">Always</string>
+    <string name="stats_mode_auto">Auto</string>
+    <string name="stats_auto_hint">Auto: shown only when the link is weak (below 15 FPS, latency above 200 ms, or reconnecting), and hides 5 s after recovery.</string>
+    <string name="stats_corner_label">Position</string>
+    <string name="stats_corner_top_left">Top left</string>
+    <string name="stats_corner_top_right">Top right</string>
+    <string name="stats_corner_bottom_left">Bottom left</string>
+    <string name="stats_corner_bottom_right">Bottom right</string>
+    <string name="stats_drag_hint">You can also drag the card to snap it to the nearest corner.</string>
+    <string name="stats_items_label">Items</string>
+    <string name="stats_fps">Frame rate</string>
+    <string name="stats_fps_value">%1$d FPS</string>
+    <string name="stats_latency">Latency</string>
+    <string name="stats_bitrate">Bitrate</string>
+    <string name="stats_quality">Resolution &amp; quality</string>
+    <string name="stats_resolution_value">%1$d×%2$d</string>
+    <string name="stats_resolution_quality_value">%1$s · %2$s</string>
+    <string name="stats_connection">Connection type</string>
+    <string name="stats_direct">Direct</string>
+    <string name="stats_relay">Relay</string>
+    <string name="stats_skipped">Skipped frames</string>
+    <string name="stats_skipped_value">%1$d skipped</string>
+    <string name="stats_style_label">Style</string>
+    <string name="stats_style_compact">Compact</string>
+    <string name="stats_style_detailed">Detailed</string>
+    <string name="stats_size_label">Size</string>
+    <string name="stats_size_small">Small</string>
+    <string name="stats_size_normal">Normal</string>
+    <string name="stats_size_large">Large</string>
+    <string name="stats_opacity_label">Opacity</string>
+    <string name="stats_item_value">%1$s: %2$s</string>
+    <string name="stats_reconnecting">Reconnecting…</string>
+    <string name="stats_no_data">No data</string>
 </resources>

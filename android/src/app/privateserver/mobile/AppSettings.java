@@ -5,6 +5,12 @@ import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.os.LocaleList;
+import app.privateserver.mobile.StreamStats.Corner;
+import app.privateserver.mobile.StreamStats.Item;
+import app.privateserver.mobile.StreamStats.Mode;
+import app.privateserver.mobile.StreamStats.Options;
+import app.privateserver.mobile.StreamStats.Size;
+import app.privateserver.mobile.StreamStats.Style;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
@@ -173,6 +179,36 @@ final class AppSettings {
 
     static boolean slowNetwork() { return app != null && prefs().getBoolean("slowNetwork", false); }
     static void slowNetwork(boolean value) { prefs().edit().putBoolean("slowNetwork", value).apply(); }
+
+    static Options streamStats() {
+        SharedPreferences settings = prefs();
+        Corner defaultCorner = appLocale().getLanguage().equals(ARABIC) ? Corner.TOP_LEFT : Corner.TOP_RIGHT;
+        return new Options(
+            statsChoice(settings, "stats-mode", Mode.ALWAYS),
+            statsChoice(settings, "stats-corner", defaultCorner),
+            statsChoice(settings, "stats-style", Style.COMPACT),
+            statsChoice(settings, "stats-size", Size.NORMAL),
+            settings.getInt("stats-opacity", StreamStats.DEFAULT_OPACITY),
+            settings.getInt("stats-items", StreamStats.DEFAULT_ITEMS));
+    }
+
+    private static <T extends Enum<T>> T statsChoice(SharedPreferences settings, String key, T fallback) {
+        try { return Enum.valueOf(fallback.getDeclaringClass(), settings.getString(key, fallback.name())); }
+        catch (IllegalArgumentException ignored) { return fallback; }
+    }
+
+    static void statsMode(Mode mode) { prefs().edit().putString("stats-mode", mode.name()).apply(); }
+    static void statsCorner(Corner corner) { prefs().edit().putString("stats-corner", corner.name()).apply(); }
+    static void statsStyle(Style style) { prefs().edit().putString("stats-style", style.name()).apply(); }
+    static void statsSize(Size size) { prefs().edit().putString("stats-size", size.name()).apply(); }
+    static void statsOpacity(int value) {
+        prefs().edit().putInt("stats-opacity", Math.max(StreamStats.MIN_OPACITY, Math.min(StreamStats.MAX_OPACITY, value))).apply();
+    }
+    static void statsItem(Item item, boolean enabled) {
+        SharedPreferences settings = prefs();
+        int items = settings.getInt("stats-items", StreamStats.DEFAULT_ITEMS);
+        settings.edit().putInt("stats-items", enabled ? items | item.bit : items & ~item.bit).apply();
+    }
 
     static int timeout(int normalMs) { return slowNetwork() ? normalMs * 2 : normalMs; }
 

@@ -1857,6 +1857,9 @@ public final class MainActivity extends LocalizedActivity {
         toggleRow(list,getString(R.string.slow_network),getString(R.string.slow_network_hint),AppSettings.slowNetwork(),AppSettings::slowNetwork);
         toggleRow(list,getString(R.string.video_in_background),getString(R.string.video_in_background_hint),
             AppSettings.videoInBackground(),AppSettings::videoInBackground);
+        settingRow(list, "stats-card", getString(R.string.stats_card_title),
+            getString(StatsCardOptions.modeLabel(AppSettings.streamStats().mode())),
+            () -> closeSettings(() -> StatsCardOptions.show(this, false, null)));
         settingRow(list,"test",getString(R.string.test_connection),getString(R.string.test_connection_hint),this::testConnection);
         settingRow(list,"lock",getString(R.string.connection_security),DeviceAuth.paired(address) ? getString(R.string.paired_with_device_key) : getString(R.string.not_paired_with_device_key),
             () -> closeSettings(this::securityMenu));
