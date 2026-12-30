@@ -86,7 +86,7 @@ test('service shares existing owner folders and drives, never its own state or a
   t.after(() => fs.rm(base, { recursive: true, force: true }))
   const roots = [{ id: 'downloads', path: shared }, { id: 'gone', path: path.join(base, 'missing') }, { id: 'rel', path: 'shared' }]
   const settings = { roots, disks: true, driveCredentials: 'secret', ffmpeg: 'other.exe', admin: false,
-    runtime: 'runtime-from-user', desktop: { binary: 'other.exe', args: ['run'], state: 'state-from-user' } }
+    runtime: 'runtime-from-user', desktop: { binary: 'other.exe', args: ['run'], state: 'state-from-user', test: true } }
   const data = path.join(base, 'ProgramData', 'PRC', 'ServerHost')
   const code = path.join(tools, 'PRC', 'ServerHost')
   const config = serviceConfig(settings, { data, root: code, ownerSid, programFiles: tools })
@@ -103,6 +103,7 @@ test('service shares existing owner folders and drives, never its own state or a
   assert.equal(config.desktop.binary, path.join(code, 'app', 'PrivateRemoteControlDesktop.exe'))
   assert.equal(config.desktop.state, path.join(data, 'runtime', 'desktop', 'auth'))
   assert.equal(config.desktop.args, undefined)
+  assert.equal(config.desktop.test, true)
   assert.throws(() => serviceConfig({ ownerSid: 'S-1-5-32-545' }, { ownerSid }), /does not match/)
 })
 

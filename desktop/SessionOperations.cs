@@ -15,7 +15,7 @@ internal sealed partial class SessionService
 {
     // Independent lanes keep a continuous media or power request from blocking clipboard
     // and screen operations. The microphone lane serializes changes to the default device.
-    private static readonly string[] OperationChannels = { "operation", "audio", "mic", "rdp-power" };
+    private static readonly string[] OperationChannels = { "operation", "audio", "mic", "rdp-power", "task-start" };
     private readonly List<NamedPipeServerStream> operationListeners = new List<NamedPipeServerStream>();
     private readonly List<Task> operationTasks = new List<Task>();
     private bool relayReady, lockAfterRelay;
@@ -48,7 +48,8 @@ internal sealed partial class SessionService
         internal string Header, Command, Argument, Extra, Channel;
         internal int InputLength, OutputLimit;
         internal bool Streaming { get { return Command == "audio" || Command == "mic" || Command == "rdp-power"; } }
-        internal bool NeedsRelay { get { return Command != "screens" && Command != "mic-restore" && Command != "rdp-power"; } }
+        internal bool NeedsRelay { get { return Command != "screens" && Command != "mic-restore" &&
+            Command != "rdp-power" && !TaskRules.IsOwnerCommand(Command); } }
 
         internal static bool TryParse(string header, string channel, out Operation request)
         {
@@ -102,7 +103,16 @@ internal sealed partial class SessionService
                     next.Channel = "rdp-power";
                     argCount = 2;
                     break;
-                default: return false;
+                default:
+                    if (!TaskRules.IsOwnerCommand(next.Command)) return false;
+                    if (TaskRules.HasInput(next.Command))
+                    {
+                        if (length == 0) return false;
+                        maxInput = TaskRules.InputLimit;
+                    }
+                    if (next.Command == "task-start") next.Channel = "task-start";
+                    next.OutputLimit = TaskRules.OutputLimit;
+                    break;
             }
             if (length > maxInput || parts.Length != 2 + argCount || (channel != null && next.Channel != channel)) return false;
             request = next;
@@ -112,8 +122,10 @@ internal sealed partial class SessionService
 
     internal static bool MayRunOperation(Operation request, bool ownerConsole, int consoleState, bool liveRelay)
     {
-        return request != null && (request.Command == "rdp-power" ||
-            (ownerConsole && consoleState == ConsoleUnlocked && (!request.NeedsRelay || liveRelay)));
+        if (request == null) return false;
+        if (request.Command == "rdp-power") return true;
+        if (TaskRules.IsOwnerCommand(request.Command)) return ownerConsole && IsSignedInConsoleState(consoleState);
+        return ownerConsole && consoleState == ConsoleUnlocked && (!request.NeedsRelay || liveRelay);
     }
 
     private async Task ServeOperation(NamedPipeServerStream client, string channel)
@@ -148,6 +160,8 @@ internal sealed partial class SessionService
                     deadline.Token).ConfigureAwait(false);
                 return;
             }
+            // ShellExecute with runas may wait for a phone user to answer UAC.
+            if (request.Command == "task-start") deadline.CancelAfter(115000);
             using (var scope = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token,
                 request.NeedsRelay ? relay : CancellationToken.None))
             {
@@ -222,7 +236,8 @@ internal sealed partial class SessionService
         string name = RelayPrefix + Hex(RandomBytes(16));
         uint pid;
         using (var pipe = CreateLocalPipe(name, owner))
-        using (var job = StartHelper("owner-operation", name, null, session, out pid, consoleOwner: owner))
+        using (var job = StartHelper("owner-operation", name, null, session, out pid, consoleOwner: owner,
+            launchChildren: request.Command == "task-start", signedInOnly: TaskRules.IsOwnerCommand(request.Command)))
         using (cancel.Register(() => CancelPipeIo(pipe)))
         {
             await ConnectOwnerHelper(pipe, pid, request, cancel).ConfigureAwait(false);
@@ -235,7 +250,7 @@ internal sealed partial class SessionService
             var result = new byte[length];
             if (!await ReadExactly(pipe, result, cancel).ConfigureAwait(false)) throw new EndOfStreamException();
             // A lock changes the console state by design. Reads cannot return data across a session change.
-            if (length > 0 && (!IsOwnerConsole(session) || !IsConsoleUnlocked(session)))
+            if (length > 0 && !MayRunOperation(request, IsOwnerConsole(session), ConsoleState(session), true))
                 return OperationResult(false, DesktopUnavailable, new byte[0]);
             return OperationResult(false, header[0], result);
         }

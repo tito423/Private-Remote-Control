@@ -101,6 +101,123 @@ async function setupServer(t, { trustOnPair = true } = {}) {
   return { base, shared, runtime, state, inputLog, address, port, server, pairDevice }
 }
 
+test('Task Manager and theme require trusted device signatures without a screen session', async (t) => {
+  const { pairDevice, address, state } = await setupServer(t)
+  const owner = await pairDevice('Tasks phone')
+  const untrusted = await pairDevice('Untrusted phone', false)
+  const request = (client, method, suffix, body) => client.signedFetch(method, '/api/desktop/' + suffix, body)
+  const paths = [
+    ['GET', 'tasks/processes'], ['GET', 'tasks/apps'], ['GET', 'tasks/performance'],
+    ['GET', 'tasks/startup'], ['GET', 'tasks/services'], ['GET', 'tasks/rollback'], ['GET', 'theme'],
+    ['POST', 'tasks/kill'], ['POST', 'tasks/priority'], ['POST', 'tasks/start'],
+    ['POST', 'tasks/startup'], ['POST', 'tasks/services'], ['POST', 'tasks/rollback'], ['POST', 'theme'],
+  ]
+  async function forbidden(response) {
+    assert.equal(response.status, 403)
+    assert.deepEqual(Object.keys(await response.json()).sort(), ['category', 'error'])
+  }
+  for (const [method, route] of paths)
+    await forbidden(await request(untrusted, method, route, method === 'POST' ? {} : undefined))
+  const legacyCode = await makePairingCode(state, { trustOnPair: true })
+  const pairing = await fetch(address + '/api/desktop/pair', {
+    method: 'POST', headers: { 'X-Private-Remote-Control': '1', Origin: address },
+    body: JSON.stringify({ code: legacyCode, deviceName: 'Legacy phone' }),
+  })
+  assert.equal(pairing.status, 200)
+  const legacy = await pairing.json()
+  assert.ok(legacy.key)
+  await forbidden(await fetch(address + '/api/desktop/tasks/processes', {
+    headers: { 'X-Private-Remote-Control': '1', 'X-Desktop-Key': legacy.key },
+  }))
+  assert.equal((await request(owner, 'GET', 'theme')).status, 200)
+  const stop = new AbortController()
+  try {
+    const viewer = await owner.signedFetch('GET', '/api/desktop/stream?viewOnly=1&v=2', undefined, {}, stop.signal)
+    assert.equal(viewer.status, 200)
+    for (const [method, route] of paths)
+      await forbidden(await request(owner, method, route, method === 'POST' ? {} : undefined))
+  } finally { stop.abort() }
+})
+
+test('Task Manager fixture covers every route, bilingual errors, and safety-return controls', async (t) => {
+  const { pairDevice } = await setupServer(t)
+  const client = await pairDevice('Fixture phone')
+  const results = {}
+  async function call(method, path, body, status = 200, category) {
+    const response = await client.signedFetch(method, '/api/desktop/' + path, body)
+    assert.equal(response.status, status, method + ' ' + path)
+    const value = await response.json()
+    if (category) {
+      assert.equal(value.category, category)
+      assert.match(value.error, /[\u0600-\u06ff].* \/ [A-Za-z]/u)
+    }
+    if (status === 200) results[method + ' ' + path] ??= value
+    return value
+  }
+  const get = (path) => call('GET', path)
+  const post = (path, body, status, category) => call('POST', path, body, status, category)
+  const { processes } = await get('tasks/processes')
+  assert.deepEqual(Object.keys(processes[0]).sort(), ['cpuPercent', 'elevated', 'guard', 'kind', 'memoryBytes',
+    'name', 'parentPid', 'path', 'pid', 'responding', 'self', 'sessionId', 'title', 'user'])
+  assert.ok(processes.some((row) => row.self && row.guard === 'connection'))
+  assert.equal((await get('tasks/apps')).apps[0].name, 'Notepad')
+  assert.equal((await get('tasks/performance')).cpu.threads, 16)
+  const { items: [item] } = await get('tasks/startup')
+  assert.deepEqual(await post('tasks/startup', { id: item.id, enabled: false }), { ok: true })
+  assert.equal((await get('tasks/startup')).items[0].enabled, false)
+  const { services } = await get('tasks/services')
+  assert.equal(services.find(({ name }) => name === 'Schedule').guard, 'critical')
+  assert.deepEqual(await get('theme'), { apps: 'light', system: 'dark' })
+  assert.deepEqual(await post('theme', { mode: 'toggle' }), { ok: true, apps: 'dark', system: 'dark' })
+  assert.deepEqual(await post('theme', { mode: 'light' }), { ok: true, apps: 'light', system: 'light' })
+  assert.deepEqual(await post('tasks/start', { command: 'notepad', arguments: '', admin: false }), { ok: true, pid: 5678 })
+  const chrome = { pid: 1234, name: 'CHROME.EXE', confirm: true }
+  assert.deepEqual(await post('tasks/priority', { ...chrome, priority: 'above' }), { ok: true })
+  await post('tasks/kill', { ...chrome, name: 'notepad.exe', tree: true }, 409, 'name-mismatch')
+  await post('tasks/kill', { ...chrome, pid: 999, tree: true }, 404, 'not-found')
+  await post('tasks/kill', { pid: 4, name: 'System', confirm: true, tree: false, acceptRisk: true }, 403, 'protected')
+  await post('tasks/priority', { pid: 4, name: 'System', confirm: true, priority: 'idle' }, 403, 'protected')
+  await post('tasks/kill', { ...chrome, tree: false, confirm: false }, 400, 'invalid')
+  assert.deepEqual(await post('tasks/kill', { ...chrome, tree: true }), { ok: true, ended: [1235, 1234] })
+  assert.ok(!(await get('tasks/processes')).processes.some(({ pid }) => pid === 1234 || pid === 1235))
+
+  await post('tasks/services', { name: 'Schedule', action: 'stop', confirm: true, acceptRisk: true }, 403, 'safety-protected')
+  await post('tasks/services', { name: 'FixtureScheduleDependency', action: 'stop', confirm: true, acceptRisk: true }, 403, 'safety-protected')
+  assert.deepEqual(await post('tasks/services', { name: 'Schedule', action: 'restart', confirm: true }), { ok: true })
+  await post('tasks/services', { name: 'FixtureNonstoppable', action: 'stop', confirm: true }, 403, 'cannot-stop')
+  const stopService = { name: 'Tailscale', action: 'stop', confirm: true }
+  await post('tasks/services', { ...stopService, acceptRisk: 'true' }, 400, 'accept-risk')
+  const stopped = await post('tasks/services', { ...stopService, acceptRisk: true })
+  assert.match(stopped.rollbackId, /^[0-9a-f]{32}$/)
+  assert.deepEqual(await get('tasks/rollback'), { rollbacks: [{ rollbackId: stopped.rollbackId, rollbackAt: stopped.rollbackAt }] })
+  assert.deepEqual(await post('tasks/rollback', { action: 'now', rollbackId: stopped.rollbackId }), { ok: true })
+  assert.equal((await get('tasks/services')).services.find(({ name }) => name === 'Tailscale').status, 'running')
+  const stoppedAgain = await post('tasks/services', { ...stopService, acceptRisk: true })
+  await post('tasks/rollback', { action: 'keep', rollbackId: stoppedAgain.rollbackId })
+  assert.equal((await get('tasks/services')).services.find(({ name }) => name === 'Tailscale').status, 'stopped')
+  assert.deepEqual(await get('tasks/rollback'), { rollbacks: [] })
+  await post('tasks/rollback', { action: 'now', rollbackId: stoppedAgain.rollbackId }, 404, 'not-found')
+  const connection = { pid: 902, name: 'tailscaled.exe', confirm: true, tree: false }
+  await post('tasks/kill', connection, 400, 'accept-risk')
+  const reprioritized = await post('tasks/priority', { ...connection, acceptRisk: true, priority: 'above' })
+  assert.ok(reprioritized.rollbackId && reprioritized.rollbackAt)
+  const ended = await post('tasks/kill', { ...connection, acceptRisk: true })
+  assert.deepEqual(ended.ended, [902])
+  assert.ok(ended.rollbackId && ended.rollbackAt)
+  for (const path of ['tasks/kill', 'tasks/priority', 'tasks/start', 'tasks/startup', 'tasks/services', 'tasks/rollback', 'theme'])
+    await post(path, {}, 400, 'invalid')
+  await post('tasks/priority', { ...chrome, priority: 'realtime' }, 400, 'invalid')
+  await post('tasks/start', { command: 'notepad\n', arguments: '', admin: false }, 400, 'invalid')
+  await post('tasks/start', { command: 'a'.repeat(1025), arguments: '', admin: false }, 400, 'invalid')
+  await post('tasks/start', { command: 'notepad', arguments: 'a'.repeat(2049), admin: false }, 400, 'invalid')
+  await post('tasks/startup', { id: 'missing', enabled: true }, 404, 'not-found')
+  await post('tasks/services', { name: 'missing', action: 'start', confirm: true }, 404, 'not-found')
+  await post('theme', { mode: 'dark', padding: 'ش'.repeat(2048) }, 400, 'body-limit')
+  await post('theme', '{', 400, 'invalid')
+  await call('GET', 'tasks/unknown', undefined, 404, 'not-found')
+  if (process.env.PRC_TASK_SAMPLES === '1') console.log('PRC_TASK_SAMPLES ' + JSON.stringify(results))
+})
+
 test('desktop resumes the existing helper after a socket drop with a single-use, signed device capability', async (t) => {
   const { pairDevice, inputLog } = await setupServer(t)
   const client = await pairDevice('Resume phone')

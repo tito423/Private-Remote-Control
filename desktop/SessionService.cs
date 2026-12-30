@@ -807,6 +807,7 @@ internal sealed partial class SessionService : ServiceBase
     private const uint TokenAllAccess = 0xF01FF, CreateSuspended = 4, CreateNoWindow = 0x08000000;
     private const int JobObjectExtendedLimitInformation = 9;
     private const uint JobObjectLimitKillOnJobClose = 0x2000;
+    private const uint JobObjectLimitSilentBreakawayOk = 0x1000;
 
     private static NamedPipeServerStream CreateLocalPipe(string name, SecurityIdentifier client)
     {
@@ -922,6 +923,7 @@ internal sealed partial class SessionService : ServiceBase
     private const int WtsClientProtocolType = 16, WtsSessionInfoEx = 25;
 
     internal static bool IsConsoleUnlocked(uint session) { return ConsoleState(session) == ConsoleUnlocked; }
+    internal static bool IsSignedInConsoleState(int state) { return state == ConsoleLocked || state == ConsoleUnlocked; }
 
     internal static int ConsoleState(uint session)
     {
@@ -964,7 +966,7 @@ internal sealed partial class SessionService : ServiceBase
     }
 
     private static SafeFileHandle StartHelper(string mode, string pipeName, string answer, uint session, out uint pid,
-        bool signIn = false, SecurityIdentifier consoleOwner = null)
+        bool signIn = false, SecurityIdentifier consoleOwner = null, bool launchChildren = false, bool signedInOnly = false)
     {
         if (!IsValidConsoleSession(session))
             throw new InvalidOperationException("Cannot start helper for invalid console session " + FormatSessionId(session) + ".");
@@ -974,7 +976,9 @@ internal sealed partial class SessionService : ServiceBase
         var job = CreateJobObject(IntPtr.Zero, null);
         try
         {
-            var limits = new JobLimits { Basic = new BasicJobLimits { Flags = JobObjectLimitKillOnJobClose } };
+            // Keep the launcher itself scoped to the pipe, but never close the owner's new app with it.
+            uint jobFlags = JobObjectLimitKillOnJobClose | (launchChildren ? JobObjectLimitSilentBreakawayOk : 0);
+            var limits = new JobLimits { Basic = new BasicJobLimits { Flags = jobFlags } };
             Check(IsValidHandle(job) && SetInformationJobObject(job, JobObjectExtendedLimitInformation,
                 ref limits, Marshal.SizeOf(typeof(JobLimits))));
             // Prefer winlogon.exe's own token in the target session (as AnyDesk/RustDesk do):
@@ -1000,8 +1004,12 @@ internal sealed partial class SessionService : ServiceBase
                 if (consoleOwner != null)
                 {
                     using (var identity = new WindowsIdentity(self.DangerousGetHandle()))
-                        if (!consoleOwner.Equals(identity.User) || ActiveConsoleSession != session || !IsConsoleUnlocked(session))
+                    {
+                        int state = ConsoleState(session);
+                        if (!consoleOwner.Equals(identity.User) || ActiveConsoleSession != session ||
+                            !(signedInOnly ? IsSignedInConsoleState(state) : state == ConsoleUnlocked))
                             throw new InvalidOperationException("The owner console changed before helper launch.");
+                    }
                 }
                 SafeFileHandle token;
                 Check(DuplicateTokenEx(self, TokenAllAccess, IntPtr.Zero, SecurityImpersonation, TokenPrimary, out token) &&

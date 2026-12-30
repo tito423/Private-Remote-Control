@@ -50,6 +50,8 @@ internal static class DesktopHost
     {
         try
         {
+            if (args.Length > 0 && args[0] == TaskRollback.RunCommand)
+                return args.Length == 2 ? TaskRollback.Run(args[1]) : 4;
             if (args.Length == 2 && args[0] == "service") return SessionService.Run(args[1]);
             if (args.Length == 2 && args[0] == "relay") return SessionService.RunRelay(args[1]);
             if (args.Length == 2 && args[0] == "owner-operation") return SessionService.RunOwnerHelper(args[1]);
@@ -63,6 +65,8 @@ internal static class DesktopHost
                 using (Stream input = Console.OpenStandardInput()) return PhoneMic.Run(input.Read);
             if (args.Length == 1 && args[0] == "mic-restore") return PhoneMic.Restore();
             Console.OutputEncoding = new UTF8Encoding(false);
+            if (args.Length > 0 && (TaskRules.IsOwnerCommand(args[0]) || TaskRules.IsMachineCommand(args[0])))
+                return TaskOperations.RunDirect(args, OwnerTaskAvailable);
             SetDpiAwareness();
 
             if (args.Length == 1 && args[0] == "screens")
@@ -165,6 +169,14 @@ internal static class DesktopHost
             Native.ConsoleState() == SessionService.ConsoleUnlocked && Native.OnOrdinaryDesktop();
     }
 
+    private static bool OwnerTaskAvailable()
+    {
+        // Task operations use this owner's default desktop and HKCU. They do not attach to
+        // the input desktop, which can briefly be covered by a lock screen or an elevation prompt.
+        return Environment.UserInteractive && Native.InConsoleSession() &&
+            SessionService.IsSignedInConsoleState(Native.ConsoleState());
+    }
+
     internal static void RunOwnerOperation(SessionService.Operation request, Stream pipe)
     {
         if (request.Streaming)
@@ -173,11 +185,13 @@ internal static class DesktopHost
             return;
         }
         int code = 3;
+        bool task = TaskRules.IsOwnerCommand(request.Command);
+        Func<bool> available = task ? (Func<bool>)OwnerTaskAvailable : OwnerDesktopAvailable;
         using (var output = new MemoryStream())
         {
             try
             {
-                if (OwnerDesktopAvailable())
+                if (available())
                 {
                     SetDpiAwareness();
                     using (var text = new StreamWriter(output, new UTF8Encoding(false), 1024, true))
@@ -198,11 +212,18 @@ internal static class DesktopHost
                             case "screenshot": code = HandleScreenshot(request.Argument, output, OwnerDesktopAvailable); break;
                             case "lock": code = Lock(OwnerDesktopAvailable); break;
                             case "mic-restore": code = PhoneMic.Restore(); break;
-                            default: code = 4; break;
+                            default:
+                                if (task)
+                                {
+                                    TaskOperations.Write(request.Command, pipe, request.InputLength, text);
+                                    code = 0;
+                                }
+                                else code = 4;
+                                break;
                         }
                     }
                     if (output.Length > request.OutputLimit) code = 4;
-                    else if (output.Length != 0 && !OwnerDesktopAvailable()) code = 3;
+                    else if (output.Length != 0 && !available()) code = 3;
                 }
             }
             catch (OperationCanceledException) { code = 3; }

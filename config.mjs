@@ -86,6 +86,7 @@ export function serviceConfig(config, { data, root, ownerSid, programFiles }) {
       binary: path.join(root, 'app', 'PrivateRemoteControlDesktop.exe'),
       state: path.join(data, 'runtime', 'desktop', 'auth'),
       windows: config.desktop.windows,
+      ...(config.desktop.test === true ? { test: true } : {}),
     },
   }
 }

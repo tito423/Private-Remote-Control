@@ -29,13 +29,9 @@ test('Windows pointer mapping rounds and applies both positive and negative moni
   const dir = await mkdtemp(path.join(os.tmpdir(),'desktop-pointer-win-'))
   t.after(() => rm(dir,{ recursive:true, force:true }))
   const binary = path.join(dir,'mapping.exe')
-  execFileSync(csc,['/nologo','/main:WindowsPointerMath','/reference:System.Drawing.dll',
-    '/reference:System.Windows.Forms.dll','/reference:System.Web.Extensions.dll','/reference:System.ServiceProcess.dll',
-    '/reference:System.Core.dll','/reference:System.Management.dll',...['UIAutomationClient','UIAutomationTypes','WindowsBase'].map((name) => '/reference:' + path.join(path.dirname(csc),'WPF',name + '.dll')),`/out:${binary}`,
-    path.resolve('desktop/DesktopHost.cs'),path.resolve('desktop/DesktopPower.cs'),path.resolve('desktop/SessionService.cs'),
-    path.resolve('desktop/SessionOperations.cs'),
-    path.resolve('desktop/UacMonitor.cs'), path.resolve('desktop/UacPrompt.cs'), path.resolve('desktop/PhoneMic.cs'), path.resolve('desktop/StopBarFold.cs'),
-    path.resolve(fixtures,'WindowsPointerMath.cs')],{ stdio:'inherit' })
+  execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'desktop/build.ps1',
+    '-OutputPath', binary, '-TestSource', path.join(fixtures, 'WindowsPointerMath.cs'), '-TestEntry', 'WindowsPointerMath'],
+  { stdio: 'inherit' })
   execFileSync(binary)
 })
 

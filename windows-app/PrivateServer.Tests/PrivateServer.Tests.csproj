@@ -12,5 +12,7 @@
   </ItemGroup>
   <Target Name="RunSecurityTestHarness" AfterTargets="VSTest" DependsOnTargets="Build">
     <Exec Command="dotnet &quot;$(TargetPath)&quot;" />
+    <Exec Condition="$([MSBuild]::IsOSPlatform('Windows'))" Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\..\..\desktop\build.ps1&quot; -OutputPath &quot;$(TargetDir)win-task-checks.exe&quot; -TestSource &quot;$(MSBuildProjectDirectory)\..\..\test\task-operations\WindowsTaskChecks.cs&quot; -TestEntry WindowsTaskChecks" />
+    <Exec Condition="$([MSBuild]::IsOSPlatform('Windows'))" Command="&quot;$(TargetDir)win-task-checks.exe&quot;" />
   </Target>
 </Project>

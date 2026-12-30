@@ -9,6 +9,8 @@ import { makeFiles, type, failure, chunkSize, textLimit } from './files.mjs'
 import { credentialsFile, makeDrive } from './drive.mjs'
 import { makeDesktop, watchWindowsSignInPower } from './desktop/desktop.mjs'
 import { makeUacAlerts, watchUacAlerts } from './desktop/uac-alerts.mjs'
+import { isTaskPath, taskError } from './desktop/tasks.mjs'
+import { makeTaskRoutes } from './desktop/task-routes.mjs'
 import { makeMedia } from './media.mjs'
 import { createServiceAclProtector, logConsoleToFile, makeAudit, useServiceInheritance } from './audit.mjs'
 import { makeAuth } from './auth.mjs'
@@ -214,6 +216,13 @@ export async function serve(config, {
     onViewOnly: uacAlerts.invalidate,
   })
   await desktop.getSessionHistory()
+  const plainInstall = process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Private Remote Control')
+  const taskInstall = serviceAdmin?.installRoot ??
+    (plainInstall && directory.toLowerCase() === path.join(plainInstall, 'app').toLowerCase() ? plainInstall : directory)
+  const taskRoutes = makeTaskRoutes({
+    desktop, auth, audit, installDirectory: taskInstall, binary: config.desktop?.binary,
+    args: config.desktop?.args, systemService: Boolean(serviceAdmin), testMode: config.desktop?.test === true,
+  })
 
   const clientPort = config.port
   const hostname = config.tailscale?.host?.toLowerCase()
@@ -247,6 +256,7 @@ export async function serve(config, {
     response.setHeader('X-Content-Type-Options', 'nosniff')
     response.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
     response.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
+    let taskRequest = isTaskPath(request.url?.split('?', 1)[0] ?? '')
     try {
       if (privateNetwork) {
         const identity = request.headers['tailscale-user-login']
@@ -258,6 +268,7 @@ export async function serve(config, {
         throw failure(403, 'افتح التطبيق من عنوانه المحدد.')
       }
       const url = new URL(request.url, origin)
+      taskRequest = isTaskPath(url.pathname)
       if (url.origin !== origin) throw failure(403, 'عنوان الطلب غير صالح.')
       const get = request.method === 'GET' || request.method === 'HEAD'
       const deliverable = deliverables.get(url.pathname)
@@ -347,7 +358,7 @@ export async function serve(config, {
         allowLegacy,
         requireDesktopKeyIfLegacy: isDesktopRoute,
         deferNextNonce: isLongPollRoute,
-        requireSignature: production || isPhoneRoute || isTailnetRoute || url.pathname === '/api/laptop-name' || url.pathname === '/api/thumb' || url.pathname === '/api/desktop/uac-alerts' ||
+        requireSignature: production || isPhoneRoute || isTailnetRoute || isTaskPath(url.pathname) || url.pathname === '/api/laptop-name' || url.pathname === '/api/thumb' || url.pathname === '/api/desktop/uac-alerts' ||
           url.pathname.startsWith('/api/desktop/uac-alerts/') || ['/api/desktop/resume', '/api/desktop/end'].includes(url.pathname) ||
           (url.pathname === '/api/desktop/ping' && url.searchParams.has('lease')),
       })
@@ -465,6 +476,10 @@ export async function serve(config, {
       }
 
       if (isDesktopRoute) {
+        if (isTaskPath(url.pathname)) {
+          const result = await taskRoutes(request, url.pathname, authCtx, readJson)
+          return json(response, result, 200, extraHeaders)
+        }
         if (request.method === 'GET' && url.pathname === '/api/desktop/uac-alerts') {
           const alerts = await uacAlerts.read(authCtx.device, url.searchParams.get('after'), response, waitMs(url))
           if (alerts && !response.destroyed) json(response, alerts, 200, replyNonceHeaders())
@@ -684,7 +699,8 @@ export async function serve(config, {
     } catch (error) {
       if (response.headersSent) response.destroy()
       else if (!response.destroyed) {
-        const [status, message, details] = publicError(error)
+        const taskFailure = taskRequest && error.status === 403 && !error.details?.category
+        const [status, message, details] = publicError(taskFailure ? taskError('forbidden') : error)
         json(response, details ? { error: message, ...details } : { error: message }, status)
       }
     }
@@ -799,7 +815,7 @@ async function runServer(options) {
     config = serviceConfig(await readLocalConfig(filename), { root, data, ownerSid })
     const protect = createServiceAclProtector()
     await protectLocalState(filename, config, { service, protect })
-    serviceAdmin = { frontend, backend, protectConfig: (next) => protect(next, { ownerSid, ownerRead: true }) }
+    serviceAdmin = { frontend, backend, installRoot: root, protectConfig: (next) => protect(next, { ownerSid, ownerRead: true }) }
     useServiceInheritance()
   } else {
     config = await readLocalConfig(filename)

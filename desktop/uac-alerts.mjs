@@ -5,7 +5,8 @@ import { DEFAULT_WAIT_MS, makeLongPoll } from '../long-poll.mjs'
 import { answerUacPrompt, readUacSnapshot } from './session-host.mjs'
 
 const isPromptId = (id) => typeof id === 'string' && id.length === 32 && /^[0-9a-f]+$/.test(id)
-const eligiblePhone = (device) => device?.trusted === true && device.platform === 'android' && !device.legacy
+export const trustedController = (device) => device?.trusted === true && !device.legacy
+const eligiblePhone = (device) => trustedController(device) && device.platform === 'android'
 const maxJpeg = 150 * 1024
 // The phone pops an alert up once, and Yes / No need the picture. Announcing a prompt without it
 // leaves the owner looking at an alert with no buttons, so give the picture a moment to arrive.

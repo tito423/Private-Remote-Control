@@ -72,7 +72,7 @@ export function desktopPackets(stream) {
   return readFrames(makeReader(stream), () => false)
 }
 
-const operationChannel = { audio: 'audio', mic: 'mic', 'mic-restore': 'mic', 'rdp-power': 'rdp-power' }
+const operationChannel = { audio: 'audio', mic: 'mic', 'mic-restore': 'mic', 'rdp-power': 'rdp-power', 'task-start': 'task-start' }
 const empty = Buffer.alloc(0)
 
 function requestOperation(command, { args = [], payload = empty }, handle, options = {}) {

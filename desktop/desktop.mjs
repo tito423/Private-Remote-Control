@@ -363,8 +363,8 @@ export function makeDesktop({
     }) + '\n')
   }
 
-  function runConsoleOperation(command, options, signal) {
-    return runSessionOperation(command, options, { timeoutMs: OPERATION_TIMEOUT_MS, ...sessionHost, signal })
+  function runConsoleOperation(command, options, signal, timeoutMs = OPERATION_TIMEOUT_MS) {
+    return runSessionOperation(command, options, { ...sessionHost, timeoutMs, signal })
   }
 
   function terminateSession(session, reason = 'ended') {
@@ -1553,6 +1553,7 @@ export function makeDesktop({
     listSessions,
     getSessionHistory,
     isDeviceViewOnly,
+    runConsoleOperation,
     endSession,
     setViewOnly,
     decideApproval,
