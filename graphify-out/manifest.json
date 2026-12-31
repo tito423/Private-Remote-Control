@@ -265,9 +265,9 @@
     "semantic_hash": ""
   },
   "desktop/SessionService.cs": {
-    "mtime": 1798634986.2833445,
-    "seen": 1798635009.4592063,
-    "ast_hash": "a78261d545e3d77eb311b2f0c6e913c1",
+    "mtime": 1798723091.8777254,
+    "seen": 1798723455.0321524,
+    "ast_hash": "cc5d63083925e6777e56969236970123",
     "semantic_hash": ""
   },
   "desktop/UacMonitor.cs": {
@@ -1539,9 +1539,9 @@
     "semantic_hash": ""
   },
   "docs/briefs/PRC-260-CONTRACT.md": {
-    "mtime": 1798649278.146138,
-    "seen": 1798649311.7090635,
-    "ast_hash": "6cf7fb557e905719fc8b04d8d979c2fa",
+    "mtime": 1798649369.7664127,
+    "seen": 1798649387.9073558,
+    "ast_hash": "6d2fcabbf8287cac9d5faa0bb1af2a5d",
     "semantic_hash": ""
   }
 }

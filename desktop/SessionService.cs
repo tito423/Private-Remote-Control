@@ -147,6 +147,9 @@ internal sealed partial class SessionService : ServiceBase
 
     protected override void OnStart(string[] args)
     {
+        // The pipes below run on short deadlines, so stay responsive under heavy CPU load.
+        try { Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.AboveNormal; }
+        catch (Win32Exception) { }
         // Keep the single, first pipe instance open across requests.
         listener = CreateLocalPipe(Name, owner);
         try
@@ -805,6 +808,9 @@ internal sealed partial class SessionService : ServiceBase
     private const uint PipeAccessDuplex = 3, PipeRejectRemoteClients = 8;
     private const int TokenSessionId = 12, SecurityImpersonation = 2, TokenPrimary = 1;
     private const uint TokenAllAccess = 0xF01FF, CreateSuspended = 4, CreateNoWindow = 0x08000000;
+    // Helpers must answer within a few seconds; above-normal priority keeps them responsive
+    // when builds or emulators saturate the CPU.
+    private const uint AboveNormalPriorityClass = 0x00008000;
     private const int JobObjectExtendedLimitInformation = 9;
     private const uint JobObjectLimitKillOnJobClose = 0x2000;
     private const uint JobObjectLimitSilentBreakawayOk = 0x1000;
@@ -1029,7 +1035,7 @@ internal sealed partial class SessionService : ServiceBase
                     try
                     {
                         if (consoleOwner != null) Check(CreateEnvironmentBlock(out environment, token, false));
-                        uint flags = CreateNoWindow | CreateSuspended;
+                        uint flags = CreateNoWindow | CreateSuspended | AboveNormalPriorityClass;
                         if (environment != IntPtr.Zero) flags |= CreateUnicodeEnvironment;
                         Check(CreateProcessAsUser(token, exe, command, IntPtr.Zero, IntPtr.Zero, false,
                             flags, environment, InstallDirectory, ref startup, out info));
