@@ -673,9 +673,9 @@
     "semantic_hash": ""
   },
   "windows-app/PrivateServer.App/PrivateServer.App.csproj": {
-    "mtime": 1798641341.4054656,
-    "seen": 1798641347.7513437,
-    "ast_hash": "0365a60838c5728d7ae8f891933cc0bb",
+    "mtime": 1798760366.7105517,
+    "seen": 1798760387.3471794,
+    "ast_hash": "005df0f567d5b06b4249227119d7c60e",
     "semantic_hash": ""
   },
   "windows-app/PrivateServer.App/StopBarWindow.xaml": {
