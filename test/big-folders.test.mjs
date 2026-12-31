@@ -46,6 +46,28 @@ async function startFixture(t, fileCount) {
   return { base, get, library }
 }
 
+test('directory listings omit entries whose lstat returns EINVAL', async (t) => {
+  const { get, library } = await startFixture(t, 0)
+  const lockedEntry = path.join(library, 'DumpStack.log.tmp')
+  await fs.writeFile(lockedEntry, '')
+  const lstat = fs.lstat
+  t.mock.method(fs, 'lstat', async (target, ...options) => {
+    if (target === lockedEntry) throw Object.assign(new Error('invalid argument'), { code: 'EINVAL' })
+    return lstat(target, ...options)
+  })
+
+  const response = await get('/api/list?root=lib')
+  assert.equal(response.status, 200)
+  const names = ['Episode_01.ar.srt', 'Episode_01.ass', 'Episode_01.mkv', 'Episode_02.mkv']
+  assert.deepEqual((await response.json()).map((item) => item.name).sort(), names)
+
+  const pagedResponse = await get('/api/list?root=lib&paged=1')
+  assert.equal(pagedResponse.status, 200)
+  const page = await pagedResponse.json()
+  assert.equal(page.total, names.length)
+  assert.deepEqual(page.items.map((item) => item.name).sort(), names)
+})
+
 test('paged listing handles 12,000+ files with filtering, search, sorting, section index, and path safety', async (t) => {
   const { get } = await startFixture(t, 12000)
 

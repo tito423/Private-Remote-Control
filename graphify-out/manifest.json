@@ -265,8 +265,8 @@
     "semantic_hash": ""
   },
   "desktop/SessionService.cs": {
-    "mtime": 1798723091.8777254,
-    "seen": 1798723455.0321524,
+    "mtime": 1798723608.9368699,
+    "seen": 1798723747.6644294,
     "ast_hash": "cc5d63083925e6777e56969236970123",
     "semantic_hash": ""
   },
@@ -403,9 +403,9 @@
     "semantic_hash": "1226af9be3fa2d7f7f8246422dcd1f9e"
   },
   "files.mjs": {
-    "mtime": 1798565659.0213134,
-    "seen": 1798635009.4592063,
-    "ast_hash": "a56e465a92389d1bca970d7408ea7fad",
+    "mtime": 1798754044.3097527,
+    "seen": 1798754173.6583052,
+    "ast_hash": "b2c20ef334c8db4ab227c48c51b88a5b",
     "semantic_hash": ""
   },
   "installer/Install-Node.ps1": {
@@ -511,9 +511,9 @@
     "semantic_hash": ""
   },
   "server.mjs": {
-    "mtime": 1798634986.3414283,
-    "seen": 1798635009.4592063,
-    "ast_hash": "c9722df6881cd5513b2968bac487069f",
+    "mtime": 1798743253.7539694,
+    "seen": 1798754173.6583052,
+    "ast_hash": "1ac0312fae2de482f593e07218b051d6",
     "semantic_hash": ""
   },
   "tailnet-lock.mjs": {
@@ -553,10 +553,10 @@
     "semantic_hash": "260541a9b4ea723738eada27b0564997"
   },
   "test/big-folders.test.mjs": {
-    "mtime": 1796144523.705184,
-    "seen": 1798635009.4592063,
-    "ast_hash": "9cf67440f9393b0d80890dc853f3bdda",
-    "semantic_hash": "9cf67440f9393b0d80890dc853f3bdda"
+    "mtime": 1798754026.4025717,
+    "seen": 1798754173.6583052,
+    "ast_hash": "3fefc2b33c4f8ef87def3c1b6b3aa568",
+    "semantic_hash": ""
   },
   "test/check-private-route.ps1": {
     "mtime": 1796144523.706179,

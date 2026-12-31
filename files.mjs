@@ -11,6 +11,8 @@ export const textLimit = 1024 * 1024
 const nameCollator = new Intl.Collator('ar', { numeric: true })
 const allowedKinds = new Set(['', 'folder', 'image', 'video', 'audio', 'text', 'pdf', 'file'])
 const subtitleExtensions = new Set(['srt', 'ass', 'ssa', 'vtt'])
+// Windows can return EINVAL from lstat for locked system files, so skip them in listings.
+const UNREADABLE_ENTRY_CODES = new Set(['EACCES', 'EPERM', 'EBUSY', 'EINVAL'])
 
 export function failure(status, message, details = null) {
   return Object.assign(new Error(message), details ? { status, details } : { status })
@@ -50,6 +52,11 @@ function segments(relative) {
 async function exists(target) {
   try { return await fs.lstat(target) }
   catch (error) { if (error.code !== 'ENOENT') throw error }
+}
+
+async function statListingEntry(target) {
+  try { return await exists(target) }
+  catch (error) { if (!UNREADABLE_ENTRY_CODES.has(error.code)) throw error }
 }
 
 function inside(root, candidate) {
@@ -217,9 +224,7 @@ export async function makeFiles(config) {
       const slice = names.slice(i, i + BATCH)
       const stats = await Promise.all(slice.map(async (name) => {
         const candidate = path.join(target, name)
-        const stat = await exists(candidate).catch((error) => {
-          if (!['EACCES', 'EPERM', 'EBUSY'].includes(error.code)) throw error
-        })
+        const stat = await statListingEntry(candidate)
         return { name, stat }
       }))
       for (const { name, stat } of stats) {
@@ -423,8 +428,8 @@ export async function makeFiles(config) {
     for (const entry of await fs.readdir(location, { withFileTypes: true })) {
       if (!entry.isDirectory() || !idPattern.test(entry.name)) continue
       const bin = path.join(location, entry.name)
-      const data = await exists(path.join(bin, 'data'))
-      const meta = await exists(path.join(bin, 'entry.json'))
+      const data = await statListingEntry(path.join(bin, 'data'))
+      const meta = await statListingEntry(path.join(bin, 'entry.json'))
       if (!data || data.isSymbolicLink() || !meta?.isFile() || meta.size > 65536) continue
       try { entries.push(JSON.parse(await fs.readFile(path.join(bin, 'entry.json'), 'utf8'))) } catch {}
     }

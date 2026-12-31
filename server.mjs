@@ -53,7 +53,7 @@ async function readJson(request, limit = 65536) {
   return result
 }
 
-function publicError(error) {
+function publicError(error, where = '') {
   if (error.status) return [error.status, error.message, error.details ?? null]
   const errors = {
     ENOENT: [404, 'العنصر اختفى أو اتنقل.'],
@@ -65,7 +65,8 @@ function publicError(error) {
     EBUSY: [409, 'العنصر مفتوح في برنامج تاني.'],
   }
   if (!errors[error.code] && error.code !== 'ECONNRESET' && error.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
-    console.error(error.code ?? error.name)
+    // Name the route and the error's own text so an unexpected failure can be traced.
+    console.error([where, error.code ?? error.name, error.message].filter(Boolean).join(' '))
   }
   return errors[error.code] ?? [500, 'العملية وقفت. جرّب تاني.']
 }
@@ -700,7 +701,10 @@ export async function serve(config, {
       if (response.headersSent) response.destroy()
       else if (!response.destroyed) {
         const taskFailure = taskRequest && error.status === 403 && !error.details?.category
-        const [status, message, details] = publicError(taskFailure ? taskError('forbidden') : error)
+        const [status, message, details] = publicError(
+          taskFailure ? taskError('forbidden') : error,
+          `${request.method} ${request.url?.split('?')[0] ?? ''}`,
+        )
         json(response, details ? { error: message, ...details } : { error: message }, status)
       }
     }
