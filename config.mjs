@@ -80,6 +80,8 @@ export function serviceConfig(config, { data, root, ownerSid, programFiles }) {
     disks: config.disks === true,
     excluded: [root, data, path.dirname(root), path.dirname(data)],
     ffmpeg: adminOnlyFfmpeg(programFiles), driveCredentials: false,
+    // The Laptop Health bridge is a fixed folder; the JSON must not point LocalSystem elsewhere.
+    healthBridge: undefined,
     admin: true, adminPipeId: undefined,
     adminChannelFile: path.join(data, 'channel', 'admin-channel.json'),
     desktop: {

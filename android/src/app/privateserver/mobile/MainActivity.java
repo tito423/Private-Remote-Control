@@ -33,6 +33,8 @@ public final class MainActivity extends LocalizedActivity {
     private static final int REQ_APP_LOCK = 204, REQ_UPLOAD_FOLDER = 104;
     /** Id of the finished download a notification asks to open. */
     static final String OPEN_TRANSFER = "openTransfer";
+    /** Paired laptop address a notification asks to open. */
+    static final String EXTRA_LAPTOP = "address";
     private final ExecutorService workers = Executors.newFixedThreadPool(4);
     private final ExecutorService connections = Executors.newCachedThreadPool();
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -80,6 +82,7 @@ public final class MainActivity extends LocalizedActivity {
         DeviceAuth.init(this);
         Design.applyTheme(this);
         AppSettings.migrateLaptops(getPreferences(0).getString("address", ""));
+        if (state == null) selectRequestedLaptop(getIntent());
         address = AppSettings.currentLaptop();
         if (state != null) {
             if (address.equals(state.getString("address", address))) {
@@ -165,10 +168,22 @@ public final class MainActivity extends LocalizedActivity {
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        if (intent.getBooleanExtra("transfers",false)) go("jobs");
-        transferToOpen = intent.getStringExtra(OPEN_TRANSFER);
+        setIntent(intent);
+        selectRequestedLaptop(intent);
+        if (!address.equals(AppSettings.currentLaptop())) reconnectToCurrent();
+        else if (intent != null && intent.hasExtra(EXTRA_LAPTOP) && !connected && !connecting && !address.isEmpty()) connect();
+        if (intent != null && intent.getBooleanExtra("transfers",false)) go("jobs");
+        transferToOpen = intent == null ? null : intent.getStringExtra(OPEN_TRANSFER);
         receiveShare(intent);
         offerSharedFiles();
+    }
+
+    private static void selectRequestedLaptop(Intent intent) {
+        if (intent == null) return;
+        String requested = intent.getStringExtra(EXTRA_LAPTOP);
+        if (requested != null && AppSettings.laptop(requested) != null) {
+            AppSettings.selectLaptop(requested);
+        }
     }
 
     // ==================== Share INTO Private Remote Control (save on the laptop) ====================

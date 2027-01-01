@@ -63,6 +63,7 @@ public final class UacAlerts extends Service {
     // Polling threads read these to describe the laptops while the main thread adds and removes entries.
     private final Map<String, UacPoll> polls = new ConcurrentHashMap<>();
     private final Map<String, TailnetAlerts> tailnet = new ConcurrentHashMap<>();
+    private final Map<String, HealthAlerts> health = new ConcurrentHashMap<>();
     /** When each laptop last answered. The monitor shows it, so a silent link cannot pass for a working one. */
     private final Map<String, Long> lastContact = new ConcurrentHashMap<>();
     private String monitorText;
@@ -145,13 +146,21 @@ public final class UacAlerts extends Service {
             entry.getValue().close();
             return true;
         });
+        health.entrySet().removeIf(entry -> {
+            if (addresses.contains(entry.getKey()) && entry.getValue().loop.running()) return false;
+            entry.getValue().close();
+            return true;
+        });
         // The alarm's own wake lock ends with this method; the retries it starts need a few seconds more.
         pulseWakeLock();
         for (UacPoll poll : polls.values()) poll.loop.checkUp();
         for (TailnetAlerts alerts : tailnet.values()) alerts.loop.checkUp();
+        for (HealthAlerts alerts : health.values()) alerts.loop.checkUp();
         for (String address : addresses) {
             if (uacAddresses.contains(address)) polls.computeIfAbsent(address, UacPoll::new);
             tailnet.computeIfAbsent(address, value -> new TailnetAlerts(
+                this, value, this::pulseWakeLock, () -> laptopAnswered(value), this::refreshMonitor));
+            health.computeIfAbsent(address, value -> new HealthAlerts(
                 this, value, this::pulseWakeLock, () -> laptopAnswered(value), this::refreshMonitor));
         }
         scheduleCheckup(desiredCheckupMs());
@@ -177,8 +186,10 @@ public final class UacAlerts extends Service {
     private boolean isFailing(String address) {
         UacPoll uac = polls.get(address);
         if (uac != null && uac.loop.failing()) return true;
-        TailnetAlerts alerts = tailnet.get(address);
-        return alerts != null && alerts.loop.failing();
+        TailnetAlerts tailnetAlerts = tailnet.get(address);
+        if (tailnetAlerts != null && tailnetAlerts.loop.failing()) return true;
+        HealthAlerts healthAlerts = health.get(address);
+        return healthAlerts != null && healthAlerts.loop.failing();
     }
 
     private boolean isSilent(String address, long contact, long now) {
@@ -275,6 +286,7 @@ public final class UacAlerts extends Service {
     private void reconnect() {
         for (UacPoll poll : polls.values()) poll.loop.reconnect();
         for (TailnetAlerts alerts : tailnet.values()) alerts.loop.reconnect();
+        for (HealthAlerts alerts : health.values()) alerts.loop.reconnect();
     }
 
     private void updateChannels() {
@@ -285,6 +297,7 @@ public final class UacAlerts extends Service {
         notifications.createNotificationChannel(new NotificationChannel(ALERT_CHANNEL,
             strings.getString(R.string.uac_alert_channel), NotificationManager.IMPORTANCE_HIGH));
         TailnetAlerts.createChannel(this, strings);
+        HealthAlerts.createChannel(this, strings);
     }
 
     /** What the owner's alert offers so far. Each step only adds to the one before, until the laptop is locked. */
@@ -571,6 +584,7 @@ public final class UacAlerts extends Service {
         if (networkWatcher != null) getSystemService(ConnectivityManager.class).unregisterNetworkCallback(networkWatcher);
         for (UacPoll poll : polls.values()) poll.close();
         for (TailnetAlerts poll : tailnet.values()) poll.close();
+        for (HealthAlerts poll : health.values()) poll.close();
         super.onDestroy();
     }
 

@@ -669,6 +669,11 @@
     <string name="tailnet_alert_ignore">تجاهل</string>
     <string name="tailnet_alert_signed">الجهاز اتوقّع في تيل سكيل.</string>
     <string name="tailnet_alert_sign_failed">تيل سكيل ما أكدش التوقيع.</string>
+    <string name="health_alert_channel">تنبيهات صحة الحاسوب</string>
+    <string name="health_alert_laptop_title">%1$s: %2$s</string>
+    <string name="health_alert_command_sent">أُرسل الأمر إلى الحاسوب.</string>
+    <string name="health_alert_command_failed">تعذّر إرسال الأمر إلى الحاسوب.</string>
+    <string name="health_alert_unlock_required">افتح قفل الهاتف أولًا لإيقاف تشغيل الحاسوب.</string>
     <string name="phone_all_devices">الأجهزة</string>
     <string name="phone_devices">الموبايلات المتاحة</string>
     <string name="phone_devices_empty">مفيش موبايلات متاحة للمشاركة دلوقتي.</string>

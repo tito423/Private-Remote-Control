@@ -8,7 +8,7 @@ import { pipeline } from 'node:stream/promises'
 import { makeFiles, type, failure, chunkSize, textLimit } from './files.mjs'
 import { credentialsFile, makeDrive } from './drive.mjs'
 import { makeDesktop, watchWindowsSignInPower } from './desktop/desktop.mjs'
-import { makeUacAlerts, watchUacAlerts } from './desktop/uac-alerts.mjs'
+import { makeUacAlerts, trustedController, watchUacAlerts } from './desktop/uac-alerts.mjs'
 import { isTaskPath, taskError } from './desktop/tasks.mjs'
 import { makeTaskRoutes } from './desktop/task-routes.mjs'
 import { makeMedia } from './media.mjs'
@@ -17,6 +17,7 @@ import { makeAuth } from './auth.mjs'
 import { protectLocalState, readLocalConfig, serviceConfig } from './config.mjs'
 import { startAdminChannel } from './admin.mjs'
 import { makeTailnetLock } from './tailnet-lock.mjs'
+import { defaultHealthBridge, makeHealthAlerts } from './desktop/health-alerts.mjs'
 import { waitMs } from './long-poll.mjs'
 import { isPhoneRelayPath, makePhoneRelay } from './phone-relay.mjs'
 import { startScheduledServer } from './desktop/boot-server.mjs'
@@ -165,6 +166,10 @@ export async function serve(config, {
   const tailnetLock = makeTailnetLock({ audit, run: tailnetCommand,
     enabled: Boolean(tailnetCommand || (process.platform === 'win32' && config.tailscale && !config.demo && !config.skipTailscaleProbe)),
   })
+  const healthAlerts = makeHealthAlerts({
+    audit,
+    bridge: config.healthBridge === undefined ? defaultHealthBridge() : config.healthBridge,
+  })
   const files = await makeFiles(config)
   const drive = makeDrive({ config, files })
   const media = makeMedia({ ffmpegPath: config.ffmpeg })
@@ -193,6 +198,7 @@ export async function serve(config, {
       phoneRelay?.invalidate(deviceId, reason)
       uacAlerts.invalidate(deviceId)
       tailnetLock.invalidate(deviceId)
+      healthAlerts.invalidate(deviceId)
     },
   })
   const identity = await auth.ensureServerIdentity()
@@ -349,22 +355,24 @@ export async function serve(config, {
       const isDesktopRoute = url.pathname.startsWith('/api/desktop/')
       const isTailnetRoute = url.pathname.startsWith('/api/tailnet/')
       const isPhoneRoute = isPhoneRelayPath(url.pathname)
-      if ((isTailnetRoute || isPhoneRoute) && !privateNetwork) throw failure(403, 'اتصل من شبكة تيل سكيل الخاصة.')
+      const isHealthRoute = url.pathname.startsWith('/api/health/')
+      if ((isTailnetRoute || isPhoneRoute || isHealthRoute) && !privateNetwork) throw failure(403, 'اتصل من شبكة تيل سكيل الخاصة.')
       if (isDesktopRoute && !privateNetwork && !(config.demo && config.desktop?.test)) {
         throw failure(403, 'اتصل من شبكة تيل سكيل الخاصة.')
       }
 
-      const isLongPollRoute = request.method === 'GET' && (url.pathname === '/api/desktop/uac-alerts' || url.pathname === '/api/tailnet/pending')
+      const isLongPollRoute = request.method === 'GET' &&
+        ['/api/desktop/uac-alerts', '/api/tailnet/pending', '/api/health/alerts'].includes(url.pathname)
       const authCtx = await auth.authenticateRequest(request, url, {
         allowLegacy,
         requireDesktopKeyIfLegacy: isDesktopRoute,
         deferNextNonce: isLongPollRoute,
-        requireSignature: production || isPhoneRoute || isTailnetRoute || isTaskPath(url.pathname) || url.pathname === '/api/laptop-name' || url.pathname === '/api/thumb' || url.pathname === '/api/desktop/uac-alerts' ||
+        requireSignature: production || isPhoneRoute || isTailnetRoute || isHealthRoute || isTaskPath(url.pathname) || url.pathname === '/api/laptop-name' || url.pathname === '/api/thumb' || url.pathname === '/api/desktop/uac-alerts' ||
           url.pathname.startsWith('/api/desktop/uac-alerts/') || ['/api/desktop/resume', '/api/desktop/end'].includes(url.pathname) ||
           (url.pathname === '/api/desktop/ping' && url.searchParams.has('lease')),
       })
       const trusted = authCtx.device?.trusted === true
-      const ownRoute = isDesktopRoute || isTailnetRoute || isPhoneRoute ||
+      const ownRoute = isDesktopRoute || isTailnetRoute || isPhoneRoute || isHealthRoute ||
         ['/api/info', '/api/laptop-name', '/api/auth/session'].includes(url.pathname)
       if (!ownRoute) requireServiceFileAccess(trusted)
       const extraHeaders = authCtx.nextNonce ? { 'X-Auth-Next-Nonce': authCtx.nextNonce } : {}
@@ -394,6 +402,35 @@ export async function serve(config, {
               throw failure(403, 'الموافقة محتاجة جهاز موثوق له صلاحية التحكم.')
             }
           })
+          return json(response, result, 200, extraHeaders)
+        }
+      }
+
+      if (isHealthRoute) {
+        const phoneOnly = 'تنبيهات صحة الحاسوب متاحة لهاتف موثوق فقط.'
+        const eligiblePhone = (device) => !authCtx.legacy && trustedController(device) && device.platform === 'android'
+        const requireHealthAccess = (device) => {
+          if (!eligiblePhone(device)) throw failure(403, phoneOnly)
+          if (device.viewOnly === true || device.canControl === false || desktop.isDeviceViewOnly(device.id)) {
+            throw failure(403, 'الجلسة في وضع العرض فقط.')
+          }
+        }
+        requireHealthAccess(authCtx.device)
+        const deviceId = authCtx.device.id
+        // Trust and control permissions can change while the request is open.
+        const requireLivePhone = async () => {
+          requireHealthAccess(await auth.getDeviceById(deviceId))
+          if (response.destroyed) throw failure(403, phoneOnly)
+        }
+        if (request.method === 'GET' && url.pathname === '/api/health/alerts') {
+          const result = await healthAlerts.read(deviceId, url.searchParams.get('after'), response, waitMs(url))
+          if (!result || response.destroyed) return
+          await requireLivePhone()
+          return json(response, result, 200, replyNonceHeaders())
+        }
+        if (request.method === 'POST' && url.pathname === '/api/health/command') {
+          const body = await readJson(request, 1024)
+          const result = await healthAlerts.command(body, authCtx.device, requireLivePhone)
           return json(response, result, 200, extraHeaders)
         }
       }
@@ -754,6 +791,7 @@ export async function serve(config, {
   }
 
   app.once('close', tailnetLock.watch())
+  app.once('close', healthAlerts.close)
   if (useWindowsDesktop && process.platform === 'win32' && !config.demo) {
     const stopMicrophoneRestore = desktop.restoreMicrophone()
     if (stopMicrophoneRestore) app.once('close', stopMicrophoneRestore)

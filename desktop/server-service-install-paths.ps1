@@ -222,7 +222,7 @@ function Get-ServerPackageFiles([string]$AppSource) {
     $installedApp = Join-Path $programRoot 'app'
     $modules = @('admin', 'audit', 'auth', 'config', 'disks', 'drive', 'files', 'long-poll', 'media',
         'phone-relay', 'server', 'tailnet-lock' | ForEach-Object { "$_.mjs" })
-    $desktopModules = @('boot-server', 'desktop', 'resume', 'session-host', 'task-routes', 'tasks', 'theme', 'uac-alerts' |
+    $desktopModules = @('boot-server', 'desktop', 'health-alerts', 'resume', 'session-host', 'task-routes', 'tasks', 'theme', 'uac-alerts' |
         ForEach-Object { "desktop/$_.mjs" })
     $destinations = [ordered]@{}
     foreach ($file in ($modules + $desktopModules)) { $destinations[$file] = Join-Path $installedApp $file.Replace('/', '\') }

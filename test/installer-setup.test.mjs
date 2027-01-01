@@ -21,7 +21,7 @@ const scripts = ['installer/Setup.ps1', 'installer/Setup-Common.ps1', 'installer
 
 const serverModules = ['admin', 'audit', 'auth', 'config', 'disks', 'drive', 'files', 'long-poll', 'media',
   'phone-relay', 'server', 'tailnet-lock'].map((name) => `${name}.mjs`)
-const desktopModules = ['boot-server', 'desktop', 'resume', 'session-host', 'task-routes', 'tasks', 'theme', 'uac-alerts']
+const desktopModules = ['boot-server', 'desktop', 'health-alerts', 'resume', 'session-host', 'task-routes', 'tasks', 'theme', 'uac-alerts']
   .map((name) => `desktop/${name}.mjs`)
 const binaries = ['runtime/desktop/PrivateRemoteControlServer.exe', 'runtime/desktop/PrivateRemoteControlDesktop.exe']
 

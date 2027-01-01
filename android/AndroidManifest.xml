@@ -91,6 +91,9 @@
         <receiver android:name=".TailnetAlerts$DecisionReceiver" android:exported="false" />
         <activity android:name=".TailnetAlerts$ConfirmSign" android:exported="false"
             android:excludeFromRecents="true" />
+        <receiver android:name=".HealthAlerts$ActionReceiver" android:exported="false" />
+        <activity android:name=".HealthAlerts$ConfirmCommand" android:exported="false"
+            android:excludeFromRecents="true" />
         <provider android:name=".SharedPreview" android:authorities="${applicationId}.preview"
             android:exported="false" android:grantUriPermissions="true" />
     </application>

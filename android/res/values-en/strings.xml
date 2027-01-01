@@ -665,6 +665,11 @@
     <string name="tailnet_alert_ignore">Ignore</string>
     <string name="tailnet_alert_signed">Device signed in Tailscale.</string>
     <string name="tailnet_alert_sign_failed">Tailscale did not confirm the signature.</string>
+    <string name="health_alert_channel">Laptop health alerts</string>
+    <string name="health_alert_laptop_title">%1$s: %2$s</string>
+    <string name="health_alert_command_sent">Command sent to the laptop.</string>
+    <string name="health_alert_command_failed">Could not send the command to the laptop.</string>
+    <string name="health_alert_unlock_required">Unlock your phone with a secure screen lock to shut down the laptop.</string>
     <string name="phone_all_devices">Devices</string>
     <string name="phone_devices">Available phones</string>
     <string name="phone_devices_empty">No phones are available to share right now.</string>
