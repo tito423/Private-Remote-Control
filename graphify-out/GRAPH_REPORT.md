@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `be905a22`
+- Built from commit: `458cf879`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -179,10 +179,10 @@
 ## Surprising Connections (you probably didn't know these)
 - `3. PRC Android app` --references--> `UacAlerts`  [INFERRED]
   docs/briefs/HEALTH-ALERTS-CONTRACT.md → android/src/app/privateserver/mobile/UacAlerts.java
-- `2. Server Mode `--service` (`server.mjs` + `config.mjs` + `audit.mjs` + handoff code)` --references--> `protectLocalState()`  [INFERRED]
-  docs/briefs/PRC-LOCALSYSTEM-SERVICE.md → config.mjs
 - `Rules that apply to every endpoint` --references--> `runConsoleOperation()`  [INFERRED]
   docs/briefs/PRC-TASKS-THEME-CONTRACT.md → desktop/desktop.mjs
+- `2. Server Mode `--service` (`server.mjs` + `config.mjs` + `audit.mjs` + handoff code)` --references--> `protectLocalState()`  [INFERRED]
+  docs/briefs/PRC-LOCALSYSTEM-SERVICE.md → config.mjs
 - `2. PRC server (Node)` --references--> `waitMs()`  [INFERRED]
   docs/briefs/HEALTH-ALERTS-CONTRACT.md → long-poll.mjs
 - `Verified Root Causes` --references--> `protectLocalState()`  [INFERRED]
@@ -574,7 +574,7 @@ Cohesion: 0.70
 Nodes (4): clipFile(), PNG_SIG, readMockClip(), writeMockClip()
 
 ## Knowledge Gaps
-- **180 isolated node(s):** `PASSWORD`, `PATTERN`, `UNLOCK`, `CONFIRM`, `NEW_PASSWORD` (+175 more)
+- **180 isolated node(s):** `net10.0-windows`, `Microsoft.Web.WebView2 (1.0.3124.44)`, `NAudio.WinMM ([2.2.1])`, `Microsoft.NET.Sdk`, `net10.0-windows` (+175 more)
   These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 740 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
 - **89 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
@@ -582,16 +582,16 @@ Nodes (4): clipFile(), PNG_SIG, readMockClip(), writeMockClip()
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `UacAlerts` connect `UacAlerts` to `PhoneMic`, `MediaPlaybackService`, `DesktopActivity.java`, `android.content.Intent`, `android.content.Context`, `AppSettings`, `.localizedContext`, `Laptop Health alerts through Private Remote Control — contract`, `android.net.Uri`, `java.net.HttpURLConnection`?**
-  _High betweenness centrality (0.151) - this node is a cross-community bridge._
-- **What connects `PASSWORD`, `PATTERN`, `UNLOCK` to the rest of the system?**
+  _High betweenness centrality (0.125) - this node is a cross-community bridge._
+- **What connects `net10.0-windows`, `Microsoft.Web.WebView2 (1.0.3124.44)`, `NAudio.WinMM ([2.2.1])` to the rest of the system?**
   _180 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `SessionService` be split into smaller, more focused modules?**
   _Cohesion score 0.05878355419639823 - nodes in this community are weakly interconnected._
-- **Why does `3. PRC Android app` connect `Laptop Health alerts through Private Remote Control — contract` to `UacAlerts`?**
-  _High betweenness centrality (0.136) - this node is a cross-community bridge._
+- **Why does `Verified Root Causes` connect `DeviceIdentity` to `server.mjs`?**
+  _High betweenness centrality (0.113) - this node is a cross-community bridge._
 - **Should `HostBridge` be split into smaller, more focused modules?**
   _Cohesion score 0.1367231638418079 - nodes in this community are weakly interconnected._
+- **Why does `protectLocalState()` connect `server.mjs` to `makeAuth`, `DeviceIdentity`?**
+  _High betweenness centrality (0.112) - this node is a cross-community bridge._
 - **Should `ServerServiceOptions` be split into smaller, more focused modules?**
   _Cohesion score 0.11428571428571428 - nodes in this community are weakly interconnected._
-- **Should `app.js` be split into smaller, more focused modules?**
-  _Cohesion score 0.11736237144585603 - nodes in this community are weakly interconnected._
