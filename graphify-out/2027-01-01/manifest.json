@@ -1167,9 +1167,9 @@
     "semantic_hash": ""
   },
   "desktop/server-service-install-paths.ps1": {
-    "mtime": 1798636156.2309887,
-    "seen": 1798636224.1915264,
-    "ast_hash": "3aeb9a3c21e43eef11dc3815d2e44e44",
+    "mtime": 1798762444.0213923,
+    "seen": 1798762501.5990791,
+    "ast_hash": "8bf4d98f6baeca11c855fb92150a5a65",
     "semantic_hash": ""
   },
   "desktop/uninstall-server-service.ps1": {
@@ -1179,9 +1179,9 @@
     "semantic_hash": ""
   },
   "test/server-service.test.mjs": {
-    "mtime": 1798634986.3454342,
-    "seen": 1798635009.4592063,
-    "ast_hash": "61f1178de5c45dd4260874eeca5feaed",
+    "mtime": 1798762304.6075442,
+    "seen": 1798762501.5990791,
+    "ast_hash": "dc929b3b85259dad1efe6ffab14487fc",
     "semantic_hash": ""
   },
   "test/server-service/ServerServiceChecks.cs": {
@@ -1542,6 +1542,12 @@
     "mtime": 1798649369.7664127,
     "seen": 1798649387.9073558,
     "ast_hash": "6d2fcabbf8287cac9d5faa0bb1af2a5d",
+    "semantic_hash": ""
+  },
+  "test/server-service/CopyOwnerChecks.ps1": {
+    "mtime": 1798762303.725649,
+    "seen": 1798762501.5990791,
+    "ast_hash": "02730e1e124b421ff025dd575ca298e3",
     "semantic_hash": ""
   }
 }

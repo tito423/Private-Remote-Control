@@ -1257,9 +1257,9 @@
     "semantic_hash": ""
   },
   "test/installer-setup.test.mjs": {
-    "mtime": 1798636154.6481566,
-    "seen": 1798636224.1915264,
-    "ast_hash": "13e2d9871cc7c6011b5be39bae09b799",
+    "mtime": 1798763211.783158,
+    "seen": 1798763270.4027858,
+    "ast_hash": "2df96d199b0164b3063f15c69de25bed",
     "semantic_hash": ""
   },
   "test/server-service/UpdateCallerChecks.ps1": {

@@ -1,7 +1,7 @@
 # Graph Report - Private Remote Control - GitHub  (2027-01-01)
 
 ## Corpus Check
-- 222 files · ~273,971 words
+- 222 files · ~273,986 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 32 file(s) not represented in the graph (top: .xml 16, .cmd 4, (none) 3)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `f45ddf42`
+- Built from commit: `92867047`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -180,10 +180,10 @@
   docs/briefs/PRC-LOCALSYSTEM-SERVICE.md → config.mjs
 - `Verified Root Causes` --references--> `protectLocalState()`  [INFERRED]
   docs/briefs/PRC-LOCALSYSTEM-SERVICE.md → config.mjs
-- `Assert-ServerAccess()` --calls--> `Assert-ServerPath()`  [INFERRED]
-  test/server-service/MigrationChecks.ps1 → desktop/server-service-install-paths.ps1
 - `Restart-PrivateRemoteControl()` --calls--> `Start-ScheduledTask()`  [INFERRED]
   add-shared-folder.ps1 → test/server-service/MigrationChecks.ps1
+- `Assert-ServerAccess()` --calls--> `Assert-ServerPath()`  [INFERRED]
+  test/server-service/MigrationChecks.ps1 → desktop/server-service-install-paths.ps1
 
 ## Import Cycles
 - None detected.
@@ -575,7 +575,7 @@ Cohesion: 0.10
 Nodes (13): DesktopCapture, DrawCursor, DesktopDuplicationThread, DrawCursor, IDesktopDuplication, DrawCursor, CaptureUpdate, Pending (+5 more)
 
 ## Knowledge Gaps
-- **180 isolated node(s):** `Streaming`, `None`, `Other`, `Owner`, `Unknown` (+175 more)
+- **180 isolated node(s):** `Streaming`, `PASSWORD`, `PATTERN`, `ALWAYS`, `AUTO` (+175 more)
   These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 729 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
 - **83 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
@@ -583,16 +583,16 @@ Nodes (13): DesktopCapture, DrawCursor, DesktopDuplicationThread, DrawCursor, ID
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `Verified Root Causes` connect `DeviceIdentity` to `desktop.mjs`?**
-  _High betweenness centrality (0.172) - this node is a cross-community bridge._
-- **What connects `Streaming`, `None`, `Other` to the rest of the system?**
+  _High betweenness centrality (0.177) - this node is a cross-community bridge._
+- **What connects `Streaming`, `PASSWORD`, `PATTERN` to the rest of the system?**
   _180 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `SessionService` be split into smaller, more focused modules?**
   _Cohesion score 0.060835831423029445 - nodes in this community are weakly interconnected._
 - **Why does `protectLocalState()` connect `desktop.mjs` to `server.mjs`, `makeAuth`, `DeviceIdentity`?**
-  _High betweenness centrality (0.172) - this node is a cross-community bridge._
+  _High betweenness centrality (0.176) - this node is a cross-community bridge._
 - **Should `AppLock` be split into smaller, more focused modules?**
   _Cohesion score 0.07966101694915254 - nodes in this community are weakly interconnected._
 - **Why does `SessionService` connect `SessionService` to `system_io`, `ServerServiceOptions`, `TaskManagerActivity.java`, `DesktopHost`, `UacMonitor`, `Func`, `Task`, `UacPrompt`, `StopBarFold`, `ConsoleUser`, `UacMonitor.CaptureUntilReady`, `ServerAdminPipe`, `PinnedTlsClient`?**
-  _High betweenness centrality (0.138) - this node is a cross-community bridge._
+  _High betweenness centrality (0.116) - this node is a cross-community bridge._
 - **Should `Remote` be split into smaller, more focused modules?**
   _Cohesion score 0.11363636363636363 - nodes in this community are weakly interconnected._
