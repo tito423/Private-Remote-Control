@@ -27,6 +27,20 @@ test('only the owner or SYSTEM with the registered owner SID can update the serv
   assert.match(checks.systemInstall, /Elevate the existing Windows owner/)
 })
 
+// Setting the Administrators group as owner needs an elevated token; the installer always runs elevated.
+const elevated = process.platform === 'win32' &&
+  (await promisify(execFile)('net.exe', ['session']).then(() => true, () => false))
+
+test('an installed server file is owned by Administrators whatever the token default owner is', { skip: !elevated }, async () => {
+  const powershell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  const script = fileURLToPath(new URL('./server-service/CopyOwnerChecks.ps1', import.meta.url))
+  const { stdout } = await promisify(execFile)(powershell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script], { timeout: 60_000 })
+  const checks = JSON.parse(stdout)
+  assert.equal(checks.fileOwner, 'S-1-5-32-544', `token default owner ${checks.tokenOwner}`)
+  assert.equal(checks.inheritedOnly, true)
+  assert.equal(checks.staged, 0)
+})
+
 test('service requires the explicit config and preserves both scheduled modes', async (t) => {
   const base = path.resolve('runtime', 'server-mode-test-' + randomUUID())
   await fs.mkdir(base, { recursive: true })

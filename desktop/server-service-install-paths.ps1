@@ -120,6 +120,15 @@ function Wait-ServerStopped {
     } finally { $service.Dispose() }
 }
 
+# A new file is owned by the caller's token default owner. Under some elevation setups that is the
+# user account rather than Administrators, which Assert-ServerAccess rejects; set it explicitly.
+# A fresh FileSecurity with only the owner changed writes the owner section alone, keeping inherited access.
+function Set-ServerFileOwner([string]$Path) {
+    $security = [Security.AccessControl.FileSecurity]::new()
+    $security.SetOwner($adminsSid)
+    [IO.File]::SetAccessControl($Path, $security)
+}
+
 function Copy-VerifiedServerFile([string]$Source, [string]$Destination, [string]$Expected) {
     Assert-ServerPath $Source
     Assert-ServerPath $Destination
@@ -130,6 +139,7 @@ function Copy-VerifiedServerFile([string]$Source, [string]$Destination, [string]
         $stage = "$Destination.$([Guid]::NewGuid().ToString('N')).stage"
         try {
             [IO.File]::Copy($Source, $stage, $false)
+            Set-ServerFileOwner $stage
             if ((Get-FileHash -LiteralPath $stage -Algorithm SHA256).Hash -ne $Expected) {
                 throw 'A staged package file failed SHA-256 verification.'
             }
