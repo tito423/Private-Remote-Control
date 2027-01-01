@@ -52,6 +52,8 @@ $programRoot = ${quote(path.join(fixture, 'ProgramFiles'))}
 $installedExe = Join-Path $programRoot 'PrivateRemoteControlServer.exe'
 $nodeSha256 = ${quote('0'.repeat(64))}
 function Assert-ServerAccess([string]$Path, [switch]$Legacy) { Assert-ServerPath $Path }
+# Ownership needs elevation; server-service.test.mjs covers it on an elevated run.
+function Set-ServerFileOwner([string]$Path) { }
 `
 
 async function stageApp(t) {
